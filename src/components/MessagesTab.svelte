@@ -220,12 +220,12 @@
 </script>
 
 {#if currentConversation}
+  {@const otherHash = getOtherParticipant(currentConversation)}
+  {@const displayName = getDisplayName(otherHash)}
+  {@const avatarLetter = usernames[otherHash] ? usernames[otherHash].charAt(0).toUpperCase() : otherHash.charAt(0).toUpperCase()}
   <!-- Active Chat View -->
   <div class="chat-view">
     <div class="chat-header">
-      {@const otherHash = getOtherParticipant(currentConversation)}
-      {@const displayName = getDisplayName(otherHash)}
-      {@const avatarLetter = usernames[otherHash] ? usernames[otherHash].charAt(0).toUpperCase() : otherHash.charAt(0).toUpperCase()}
       <button class="back-to-list-btn" on:click={closeChat}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="15,18 9,12 15,6"></polyline>
