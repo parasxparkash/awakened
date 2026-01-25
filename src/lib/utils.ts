@@ -10,13 +10,15 @@ export function generateTripcode(input: string): string {
 
 /**
  * Format relative time from timestamp (compact: "5m", "2h", "3d")
+ * Handles future dates (clock skew) by showing "now".
  */
 export function formatTime(timestamp: string | Date | null): string {
   if (!timestamp) return 'now';
   const date = new Date(timestamp);
   const now = new Date();
-  const diff = Math.floor((now.getTime() - date.getTime()) / 1000);
-  if (diff < 60) return `${diff}s`;
+  let diff = Math.floor((now.getTime() - date.getTime()) / 1000);
+  diff = Math.max(0, diff); // future dates -> "now"
+  if (diff < 60) return diff === 0 ? 'now' : `${diff}s`;
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
   return `${Math.floor(diff / 86400)}d`;
@@ -24,14 +26,16 @@ export function formatTime(timestamp: string | Date | null): string {
 
 /**
  * Format relative time with more detail (e.g., "5m 30s", "2h 15m", "3d 4h")
+ * Handles future dates (clock skew) by showing "now".
  */
 export function formatTimeDetailed(timestamp: string | Date | null): string {
   if (!timestamp) return 'now';
   const date = new Date(timestamp);
   const now = new Date();
-  const diff = Math.floor((now.getTime() - date.getTime()) / 1000);
-  
-  if (diff < 60) return `${diff}s`;
+  let diff = Math.floor((now.getTime() - date.getTime()) / 1000);
+  diff = Math.max(0, diff); // future dates -> "now"
+
+  if (diff < 60) return diff === 0 ? 'now' : `${diff}s`;
   if (diff < 3600) {
     const mins = Math.floor(diff / 60);
     const secs = diff % 60;
@@ -49,12 +53,14 @@ export function formatTimeDetailed(timestamp: string | Date | null): string {
 
 /**
  * Format relative time for notifications (e.g., "just now", "5m ago", "2h ago")
+ * Handles future dates (clock skew) by showing "just now".
  */
 export function formatTimeAgo(timestamp: string | Date | null): string {
   if (!timestamp) return 'now';
   const date = new Date(timestamp);
   const now = new Date();
-  const diff = Math.floor((now.getTime() - date.getTime()) / 1000);
+  let diff = Math.floor((now.getTime() - date.getTime()) / 1000);
+  diff = Math.max(0, diff); // future dates -> "just now"
   if (diff < 60) return 'just now';
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;

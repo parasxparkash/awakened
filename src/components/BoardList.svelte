@@ -1,14 +1,37 @@
 <script>
   import { supabase } from '$lib/supabase';
-  import { goto } from '$app/navigation';
+  import { isAuthenticated, currentUser } from '$lib/stores';
   
   let boards = [];
   let searchQuery = '';
   let sortBy = 'members'; // 'members', 'name', 'newest'
+  let canCreateBoard = true;
+  let checkingCanCreate = false;
 
   supabase.from('boards').select('*, member_count').then(({ data }) => {
     boards = data || [];
   });
+
+  // Check if user can create a board
+  $: if ($isAuthenticated && $currentUser?.id) {
+    checkCanCreateBoard();
+  } else {
+    canCreateBoard = true; // Allow non-authenticated users to see the button (will redirect to login)
+  }
+
+  async function checkCanCreateBoard() {
+    if (checkingCanCreate) return;
+    checkingCanCreate = true;
+    try {
+      const { data } = await supabase.rpc('can_user_create_board');
+      canCreateBoard = !!data;
+    } catch (err) {
+      console.error('Error checking if user can create board:', err);
+      canCreateBoard = true; // Default to allowing if check fails
+    } finally {
+      checkingCanCreate = false;
+    }
+  }
 
   const formatCount = (count) => {
     if (!count) return '0';
@@ -36,9 +59,6 @@
       return 0;
     });
 
-  const navigateToBoard = (slug) => {
-    goto(`/b/${slug}`);
-  };
 </script>
 
 <div class="boards-container">
@@ -51,7 +71,7 @@
       </svg>
       <input 
         type="text" 
-        placeholder="Search communities..." 
+        placeholder="Search boards..." 
         bind:value={searchQuery}
         class="search-input"
       />
@@ -64,11 +84,18 @@
         <option value="newest">Newest</option>
       </select>
     </div>
+      <a href={$isAuthenticated ? "/boards/create" : "/auth/login"} class="create-board-link">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        Create Board
+      </a>
   </div>
 
   <!-- Results count -->
   <div class="results-info">
-    <span>{filteredBoards.length} {filteredBoards.length === 1 ? 'community' : 'communities'} found</span>
+    <span>{filteredBoards.length} {filteredBoards.length === 1 ? 'board' : 'boards'} found</span>
   </div>
 
   <!-- Table View -->
@@ -76,20 +103,18 @@
     <table class="boards-table">
       <thead>
         <tr>
-          <th class="th-name">Community</th>
+          <th class="th-name">Board</th>
           <th class="th-desc">Description</th>
           <th class="th-members">Members</th>
           <th class="th-created">Created</th>
-          <th class="th-action"></th>
         </tr>
       </thead>
       <tbody>
         {#each filteredBoards as b}
-          <tr class="board-row" on:click={() => navigateToBoard(b.slug)}>
+          <tr class="board-row">
             <td class="td-name">
               <div class="board-name-cell">
-                <div class="board-avatar">{b.slug.charAt(0).toUpperCase()}</div>
-                <span class="board-slug">/{b.slug}/</span>
+                <a href={`/b/${b.slug}`} class="board-slug">/{b.slug}/</a>
               </div>
             </td>
             <td class="td-desc">
@@ -101,20 +126,12 @@
             <td class="td-created">
               <span class="created-date">{formatDate(b.created_at)}</span>
             </td>
-            <td class="td-action">
-              <a href={`/b/${b.slug}`} class="visit-btn" on:click|stopPropagation>
-                Visit
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="m9 18 6-6-6-6"></path>
-                </svg>
-              </a>
-            </td>
           </tr>
         {:else}
           <tr>
-            <td colspan="5" class="empty-row">
+            <td colspan="4" class="empty-row">
               <div class="empty">
-                <p>No communities found</p>
+                <p>No boards found</p>
               </div>
             </td>
           </tr>
@@ -127,6 +144,7 @@
 <style>
   .boards-container {
     padding: 0;
+    background: var(--bg-primary);
   }
 
   /* Controls Bar */
@@ -137,7 +155,7 @@
     gap: 16px;
     padding: 16px 20px;
     border-bottom: 1px solid var(--border-color);
-    background: var(--bg-secondary);
+    background: var(--bg-primary);
   }
 
   .search-box {
@@ -148,16 +166,17 @@
 
   .search-icon {
     position: absolute;
-    left: 12px;
+    left: 10px;
     top: 50%;
     transform: translateY(-50%);
     color: var(--text-secondary);
     pointer-events: none;
+    z-index: 1;
   }
 
   .search-input {
     width: 100%;
-    padding: 10px 12px 10px 38px;
+    padding: 10px 12px 10px 36px;
     font-size: 14px;
     background: var(--bg-primary);
     border: 1px solid var(--border-color);
@@ -201,22 +220,70 @@
     border-color: var(--accent-color);
   }
 
+  .create-board-link {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #ffffff;
+    background: #000000;
+    border: 1px solid #000000;
+    border-radius: 6px;
+    text-decoration: none;
+    transition: all 0.2s;
+  }
+
+  .create-board-link:hover {
+    background: #1f1f1f;
+    border-color: #1f1f1f;
+    color: #ffffff;
+    text-decoration: none;
+  }
+
+  .create-board-link svg {
+    flex-shrink: 0;
+  }
+
+  .create-board-disabled {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .create-board-disabled svg {
+    flex-shrink: 0;
+  }
+
   /* Results Info */
   .results-info {
     padding: 10px 20px;
     font-size: 14px;
     color: var(--text-secondary);
     border-bottom: 1px solid var(--border-color);
+    background: var(--bg-primary);
   }
 
   /* Table Wrapper */
   .table-wrapper {
     overflow-x: auto;
+    background: var(--bg-primary);
   }
 
   .boards-table {
     width: 100%;
     border-collapse: collapse;
+    background: var(--bg-primary);
   }
 
   .boards-table th {
@@ -227,7 +294,7 @@
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: var(--text-secondary);
-    background: var(--bg-secondary);
+    background: var(--bg-primary);
     border-bottom: 1px solid var(--border-color);
   }
 
@@ -235,10 +302,10 @@
     padding: 14px 16px;
     border-bottom: 1px solid var(--border-color);
     vertical-align: middle;
+    background: var(--bg-primary);
   }
 
   .board-row {
-    cursor: pointer;
     transition: background 0.2s;
   }
 
@@ -265,11 +332,6 @@
     min-width: 110px;
   }
 
-  .th-action {
-    width: 10%;
-    min-width: 80px;
-  }
-
   /* Board Name Cell */
   .board-name-cell {
     display: flex;
@@ -277,24 +339,18 @@
     gap: 12px;
   }
 
-  .board-avatar {
-    width: 36px;
-    height: 36px;
-    background: var(--btn-bg, #fff);
-    border-radius: 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    font-size: 14px;
-    color: var(--btn-text, #000);
-    flex-shrink: 0;
-  }
 
   .board-slug {
     font-weight: 600;
     font-size: 14px;
     color: var(--text-primary);
+    text-decoration: none;
+    transition: color 0.2s;
+  }
+
+  .board-slug:hover {
+    color: var(--accent-color);
+    text-decoration: underline;
   }
 
   .board-desc {
@@ -317,24 +373,6 @@
     color: var(--text-secondary);
   }
 
-  .visit-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 6px 12px;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--btn-text, #000);
-    background: var(--btn-bg, #fff);
-    border-radius: 4px;
-    transition: opacity 0.2s;
-  }
-
-  .visit-btn:hover {
-    opacity: 0.85;
-    text-decoration: none;
-  }
-
   .empty-row {
     text-align: center;
   }
@@ -343,6 +381,7 @@
     padding: 48px 20px;
     text-align: center;
     color: var(--text-secondary);
+    background: var(--bg-primary);
   }
 
   /* Responsive */
@@ -379,18 +418,9 @@
     }
 
     .th-members {
-      width: 25%;
+      width: 50%;
     }
 
-    .th-action {
-      width: 25%;
-    }
-
-    .board-avatar {
-      width: 32px;
-      height: 32px;
-      font-size: 12px;
-    }
 
     .board-slug {
       font-size: 13px;
@@ -407,7 +437,7 @@
     }
 
     .search-input {
-      padding: 8px 10px 8px 34px;
+      padding: 8px 10px 8px 32px;
       font-size: 12px;
     }
 
@@ -425,12 +455,6 @@
       gap: 8px;
     }
 
-    .board-avatar {
-      width: 28px;
-      height: 28px;
-      font-size: 11px;
-      border-radius: 6px;
-    }
 
     .board-slug {
       font-size: 12px;
@@ -438,11 +462,6 @@
 
     .member-count {
       font-size: 12px;
-    }
-
-    .visit-btn {
-      padding: 5px 10px;
-      font-size: 11px;
     }
 
     .empty {

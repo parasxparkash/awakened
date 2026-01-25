@@ -1,6 +1,8 @@
 <script>
   import { supabase } from '$lib/supabase';
   import { isAuthenticated, currentUser, isModerator } from '$lib/stores';
+  import { formatTime } from '$lib/utils';
+  import { sanitizeText } from '$lib/sanitize';
   import ReportModal from './ReportModal.svelte';
   import PostComposer from './PostComposer.svelte';
   
@@ -8,6 +10,8 @@
   export let threadId = null;
   export let isSensitive = false;
   export let maxDepth = 10;
+  export let boardId = null;
+  export let isBoardMod = false;
   
   let userUpvotes = new Set();
   let showReportModal = false;
@@ -149,21 +153,9 @@
     return count;
   }
 
-  function formatTime(timestamp) {
-    if (!timestamp) return 'now';
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diff = Math.floor((now - date) / 1000);
-    if (diff < 60) return `${diff}s`;
-    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-    return `${Math.floor(diff / 86400)}d`;
-  }
-
   function canDeletePost(post) {
     if (!$isAuthenticated || !$currentUser) return false;
-    // User can delete their own posts or moderators can delete any post
-    return post.user_id === $currentUser.id || $isModerator;
+    return post.user_id === $currentUser.id || $isModerator || (boardId && isBoardMod);
   }
 
   async function deletePost(post) {
@@ -175,14 +167,14 @@
     deletingPostId = post.id;
     
     try {
-      const { error } = await supabase
-        .from('posts')
-        .delete()
-        .eq('id', post.id);
-      
-      if (error) throw error;
-      
-      // Remove from local posts array (including nested)
+      const useRpc = boardId && isBoardMod && post.user_id !== $currentUser.id && !$isModerator;
+      if (useRpc) {
+        const { error } = await supabase.rpc('delete_post_as_mod', { p_post_id: post.id });
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('posts').delete().eq('id', post.id);
+        if (error) throw error;
+      }
       posts = removePostFromArray(posts, post.id);
     } catch (err) {
       console.error('Failed to delete post:', err);
@@ -218,13 +210,6 @@
     {/if}
     
     <div class="post-main">
-      {#if p.username}
-        <a href="/u/{p.username}" class="post-avatar-link">
-          <div class="post-avatar">{(p.username || p.anon_hash || 'A').charAt(0).toUpperCase()}</div>
-        </a>
-      {:else}
-        <div class="post-avatar">{(p.username || p.anon_hash || 'A').charAt(0).toUpperCase()}</div>
-      {/if}
       <div class="post-body">
         <div class="post-header">
           {#if p.username}
@@ -242,7 +227,7 @@
         </div>
         
         {#if !collapsedPosts.has(p.id)}
-          <div class="post-content">{p.content}</div>
+          <div class="post-content">{sanitizeText(p.content)}</div>
           
           <div class="post-actions">
             <button 
@@ -419,37 +404,6 @@
     flex-direction: column;
   }
 
-  .post-avatar-link {
-    text-decoration: none;
-    flex-shrink: 0;
-  }
-
-  .post-avatar-link:hover .post-avatar {
-    opacity: 0.8;
-    transform: scale(1.05);
-  }
-
-  .post-avatar {
-    width: 40px;
-    height: 40px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 16px;
-    flex-shrink: 0;
-    color: var(--btn-text, #000);
-    transition: opacity 0.2s, transform 0.2s;
-  }
-
-  /* Smaller avatars for nested replies */
-  .replies .post-avatar {
-    width: 32px;
-    height: 32px;
-    font-size: 14px;
-  }
 
   .post-body {
     flex: 1;
@@ -628,17 +582,6 @@
       left: calc(8px + (var(--depth, 0) - 1) * 16px);
     }
 
-    .post-avatar {
-      width: 36px;
-      height: 36px;
-      font-size: 14px;
-    }
-
-    .replies .post-avatar {
-      width: 28px;
-      height: 28px;
-      font-size: 12px;
-    }
 
     .post-header {
       gap: 6px;

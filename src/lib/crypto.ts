@@ -4,10 +4,12 @@
 /**
  * Generate a secure anon hash from input
  * This provides pseudonymity while maintaining uniqueness
+ * Uses only the input (user ID) to ensure consistency - same user always gets same hash
  */
 export async function generateAnonHash(input: string): Promise<string> {
   const encoder = new TextEncoder();
-  const data = encoder.encode(input + Date.now().toString());
+  // Only use input (user ID) to ensure deterministic hash per user
+  const data = encoder.encode(input);
   const hash = await crypto.subtle.digest('SHA-256', data);
   
   return Array.from(new Uint8Array(hash), byte => 

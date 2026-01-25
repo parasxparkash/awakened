@@ -3,6 +3,7 @@
   import { activeConversation, messages, currentUser, isAuthenticated } from '$lib/stores';
   import { onDestroy } from 'svelte';
   import { getAnonHash } from '$lib/anon';
+  import { sanitizeText } from '$lib/sanitize';
 
   let messageText = '';
   let messagesContainer;
@@ -65,10 +66,13 @@
   const sendMessage = async () => {
     if (!messageText.trim() || !$activeConversation) return;
     
+    const sanitizedContent = sanitizeText(messageText.trim());
+    if (sanitizedContent.length === 0) return;
+    
     await supabase.from('messages').insert({
       conversation_id: $activeConversation.id,
       sender_hash: getAnonHash(),
-      content: messageText
+      content: sanitizedContent
     });
     
     // Update conversation timestamp and last message
@@ -76,7 +80,7 @@
       .from('conversations')
       .update({ 
         updated_at: new Date().toISOString(),
-        last_message: messageText.slice(0, 100)
+        last_message: sanitizedContent.slice(0, 100)
       })
       .eq('id', $activeConversation.id);
     
@@ -170,7 +174,6 @@
   <div class="chat-view">
     <div class="chat-header">
       <div class="chat-user">
-        <div class="chat-avatar">{(otherParticipant || '?').charAt(0).toUpperCase()}</div>
         <div class="chat-user-info">
           <span class="chat-name">
             {#if $activeConversation.recipientUsername}
@@ -217,7 +220,7 @@
         {#each $messages as msg}
           <div class="chat-msg" class:own={msg.sender_hash === getAnonHash()}>
             <div class="msg-bubble">
-              <p>{msg.content}</p>
+              <p>{sanitizeText(msg.content)}</p>
               <span class="msg-time">{formatTime(msg.created_at)}</span>
             </div>
           </div>
@@ -237,7 +240,7 @@
         placeholder="Type a message..."
         on:keydown={(e) => e.key === 'Enter' && sendMessage()}
       />
-      <button on:click={sendMessage} disabled={!messageText.trim()}>
+      <button on:click={sendMessage} disabled={!messageText.trim()} aria-label="Send message">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="22" y1="2" x2="11" y2="13"></line>
           <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
@@ -271,18 +274,6 @@
     gap: 12px;
   }
 
-  .chat-avatar {
-    width: 40px;
-    height: 40px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 16px;
-    color: var(--btn-text, #000);
-  }
 
   .chat-name {
     font-weight: 600;
@@ -526,11 +517,6 @@
       padding: 12px 16px;
     }
 
-    .chat-avatar {
-      width: 36px;
-      height: 36px;
-      font-size: 14px;
-    }
 
     .chat-name {
       font-size: 14px;

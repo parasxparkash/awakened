@@ -34,7 +34,10 @@ BEGIN
     p.created_at,
     t.title,
     b.slug as board,
-    u.username
+    CASE 
+      WHEN u.show_username = TRUE THEN u.username
+      ELSE NULL
+    END AS username
   FROM posts p
   JOIN threads t ON p.thread_id = t.id
   JOIN boards b ON t.board_id = b.id

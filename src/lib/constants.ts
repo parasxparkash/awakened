@@ -15,8 +15,8 @@ export const TAG_COLORS = [
 // Get tag color by index (cycles through colors)
 export const getTagColor = (index: number): string => TAG_COLORS[index % TAG_COLORS.length];
 
-// Default communities shown when database returns empty
-export const DEFAULT_COMMUNITIES = [
+// Default boards shown when database returns empty
+export const DEFAULT_BOARDS = [
   { slug: 'awakening', description: 'Spiritual awakening journeys', member_count: 1247 },
   { slug: 'meditation', description: 'Mindfulness & meditation', member_count: 892 },
   { slug: 'consciousness', description: 'Expanding awareness', member_count: 756 },

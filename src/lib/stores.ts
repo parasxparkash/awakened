@@ -15,6 +15,41 @@ function createThemeStore() {
 
 export const theme = createThemeStore();
 
+// Font store - 'default' or 'monospace'
+function createFontStore() {
+  const { subscribe, set, update } = writable('default');
+  
+  // Load from localStorage on init (only in browser)
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('font-preference');
+    if (saved === 'monospace' || saved === 'default') {
+      set(saved);
+    } else {
+      // Initialize with default if nothing saved
+      localStorage.setItem('font-preference', 'default');
+    }
+  }
+  
+  return {
+    subscribe,
+    set: (font: string) => {
+      set(font);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('font-preference', font);
+      }
+    },
+    toggle: () => update(f => {
+      const newFont = f === 'default' ? 'monospace' : 'default';
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('font-preference', newFont);
+      }
+      return newFont;
+    })
+  };
+}
+
+export const font = createFontStore();
+
 // Messages modal store
 export const messagesOpen = writable(false);
 export const activeConversation = writable(null);

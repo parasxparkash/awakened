@@ -10,30 +10,31 @@
   let thread;
   let board;
   let deletingThread = false;
+  let isBoardMod = false;
 
   // initial load
   const loadPosts = async () => {
-    const { data: threadData } = await supabase
-      .from('threads')
-      .select('*, boards(*)')
-      .eq('id', params.id)
-      .single();
+    // Load thread and board data in parallel
+    const [threadResult, postsResult] = await Promise.all([
+      supabase
+        .from('threads')
+        .select('*, boards(*)')
+        .eq('id', params.id)
+        .single(),
+      supabase.rpc('get_thread_posts_with_usernames', { p_thread_id: params.id })
+    ]);
+    
+    const threadData = threadResult.data;
     thread = threadData;
     board = threadData?.boards;
 
-    // Fetch all posts including nested comments with username
-    const { data } = await supabase
-      .from('posts')
-      .select('*, users(username)')
-      .eq('thread_id', params.id)
-      .eq('is_hidden', false)
-      .order('created_at');
-    // Flatten the users relation to just username
-    posts = (data || []).map(p => ({
-      ...p,
-      username: p.users?.username,
-      users: undefined
-    }));
+    if (board?.id) {
+      const { data: modCheck } = await supabase.rpc('is_board_moderator', { board_uuid: board.id });
+      isBoardMod = !!modCheck;
+    }
+
+    // Use optimized RPC function that returns posts with usernames
+    posts = postsResult.data || [];
   };
 
   loadPosts();
@@ -45,15 +46,21 @@
       'postgres_changes',
       { event: 'INSERT', table: 'posts', filter: `thread_id=eq.${params.id}` },
       async payload => {
-        // Fetch the username for the new post
+        // Fetch username efficiently (could be cached in a Map for better performance)
         let username = null;
         if (payload.new.user_id) {
-          const { data: userData } = await supabase
-            .from('users')
-            .select('username')
-            .eq('id', payload.new.user_id)
-            .single();
-          username = userData?.username;
+          // Try to get from existing posts first (cache)
+          const existingPost = posts.find(p => p.user_id === payload.new.user_id);
+          if (existingPost?.username) {
+            username = existingPost.username;
+          } else {
+            const { data: userData } = await supabase
+              .from('users')
+              .select('username')
+              .eq('id', payload.new.user_id)
+              .single();
+            username = userData?.username;
+          }
         }
         
         // Add new post to the flat list (PostList will build the tree)
@@ -93,7 +100,7 @@
 
   function canDeleteThread() {
     if (!$isAuthenticated || !$currentUser || !thread) return false;
-    return thread.user_id === $currentUser.id || $isModerator;
+    return thread.user_id === $currentUser.id || $isModerator || isBoardMod;
   }
 
   async function deleteThread() {
@@ -105,18 +112,19 @@
     deletingThread = true;
     
     try {
-      const { error } = await supabase
-        .from('threads')
-        .delete()
-        .eq('id', thread.id);
-      
-      if (error) throw error;
-      
-      // Navigate back to the board
+      const useRpc = isBoardMod && thread.user_id !== $currentUser.id && !$isModerator;
+      if (useRpc) {
+        const { error } = await supabase.rpc('delete_thread_as_mod', { p_thread_id: thread.id });
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('threads').delete().eq('id', thread.id);
+        if (error) throw error;
+      }
       goto(`/b/${board?.slug || ''}`);
     } catch (err) {
       console.error('Failed to delete thread:', err);
       alert('Failed to delete thread. Please try again.');
+    } finally {
       deletingThread = false;
     }
   }
@@ -151,7 +159,7 @@
     </div>
   {/if}
 
-  <PostList {posts} threadId={params.id} isSensitive={board?.is_sensitive} />
+  <PostList {posts} threadId={params.id} isSensitive={board?.is_sensitive} boardId={board?.id} isBoardMod={isBoardMod} />
   <PostComposer threadId={params.id} isSensitive={board?.is_sensitive} />
 </div>
 

@@ -3,9 +3,33 @@
   import { auth, isAuthenticated, currentUser } from '$lib/stores';
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { theme } from '$lib/stores';
+  import { font } from '$lib/stores';
 
-  // Starseed types
+  // Starseed types lookup for display
+  const STARSEED_TYPES_DISPLAY = {
+    pleiadian: { name: 'Pleiadian', description: 'Healers and nurturers from the Pleiades' },
+    sirian: { name: 'Sirian', description: 'Wisdom keepers from Sirius' },
+    arcturian: { name: 'Arcturian', description: 'Advanced healers from Arcturus' },
+    andromedan: { name: 'Andromedan', description: 'Freedom seekers from Andromeda' },
+    lyran: { name: 'Lyran', description: 'Ancient souls from Lyra' },
+    orion: { name: 'Orion', description: 'Truth seekers from Orion' },
+    mintakan: { name: 'Mintakan', description: 'Lightworkers from Mintaka' },
+    avian: { name: 'Avian', description: 'Bird-like beings of higher consciousness' },
+    feline: { name: 'Feline', description: 'Lion beings of strength and protection' },
+    draconian: { name: 'Draconian', description: 'Warriors and protectors from Draco' },
+    venusian: { name: 'Venusian', description: 'Beings of love and harmony from Venus' },
+    martian: { name: 'Martian', description: 'Survivors and warriors from Mars' },
+    alpha_centaurian: { name: 'Alpha Centaurian', description: 'Beings from Alpha Centauri' },
+    hadarian: { name: 'Hadarian', description: 'Beings from Hadar' },
+    polarian: { name: 'Polarian', description: 'Beings from Polaris' },
+    blueprinter: { name: 'Blue Ray / Blueprinter', description: 'Blueprinters of new realities' },
+    rainbow: { name: 'Rainbow Starseed', description: 'Multidimensional rainbow beings' },
+    crystal: { name: 'Crystal Child', description: 'Crystalline consciousness' },
+    indigo: { name: 'Indigo Child', description: 'Indigo consciousness' },
+    unknown: { name: 'Still Discovering', description: 'On the journey of self-discovery' }
+  };
+
+  // Starseed types for selection
   const STARSEED_TYPES = [
     { id: 'pleiadian', name: 'Pleiadian' },
     { id: 'sirian', name: 'Sirian' },
@@ -58,6 +82,7 @@
   let saving = false;
   let message = '';
   let messageType = ''; // 'success' or 'error'
+  let activeTab = 'view'; // 'view' or 'settings'
 
   // Profile data
   let profile = {
@@ -65,7 +90,13 @@
     interests: [],
     bio: '',
     show_starseed_type: true,
-    show_interests: true
+    show_interests: true,
+    show_username: true,
+    is_public: true,
+    social_handle: '',
+    post_count: 0,
+    created_at: '',
+    anon_hash: ''
   };
 
   // Load profile on mount
@@ -83,7 +114,7 @@
     
     const { data, error } = await supabase
       .from('users')
-      .select('starseed_type, interests, bio, show_starseed_type, show_interests')
+      .select('starseed_type, interests, bio, show_starseed_type, show_interests, show_username, is_public, social_handle, post_count, created_at, anon_hash')
       .eq('id', $currentUser.id)
       .single();
 
@@ -93,7 +124,13 @@
         interests: data.interests || [],
         bio: data.bio || '',
         show_starseed_type: data.show_starseed_type !== false,
-        show_interests: data.show_interests !== false
+        show_interests: data.show_interests !== false,
+        show_username: data.show_username !== false,
+        is_public: data.is_public !== false,
+        social_handle: data.social_handle || '',
+        post_count: data.post_count || 0,
+        created_at: data.created_at || '',
+        anon_hash: data.anon_hash || ''
       };
     }
 
@@ -104,6 +141,15 @@
     saving = true;
     message = '';
 
+    // Validate social handle if provided
+    if (profile.social_handle && profile.social_handle.trim().length > 100) {
+      message = 'Social handle must be 100 characters or less.';
+      messageType = 'error';
+      saving = false;
+      setTimeout(() => { message = ''; }, 3000);
+      return;
+    }
+
     const { error } = await supabase
       .from('users')
       .update({
@@ -111,7 +157,10 @@
         interests: profile.interests,
         bio: profile.bio,
         show_starseed_type: profile.show_starseed_type,
-        show_interests: profile.show_interests
+        show_interests: profile.show_interests,
+        show_username: profile.show_username,
+        is_public: profile.is_public,
+        social_handle: profile.social_handle?.trim() || null
       })
       .eq('id', $currentUser.id);
 
@@ -185,153 +234,264 @@
     </div>
   {:else}
     <div class="profile-content">
-      <!-- Profile Header -->
-      <section class="profile-section">
-        <div class="profile-header">
-          <div class="profile-avatar">{$currentUser.username.charAt(0).toUpperCase()}</div>
-          <div class="profile-identity">
-            <h2>@{$currentUser.username}</h2>
-            <span class="member-since">Member since {new Date($currentUser.created_at).toLocaleDateString()}</span>
+      <!-- Tabs -->
+      <div class="tabs">
+        <button 
+          class="tab-btn" 
+          class:active={activeTab === 'view'}
+          on:click={() => activeTab = 'view'}
+        >
+          View Profile
+        </button>
+        <button 
+          class="tab-btn" 
+          class:active={activeTab === 'settings'}
+          on:click={() => activeTab = 'settings'}
+        >
+          Settings
+        </button>
+      </div>
+
+      {#if activeTab === 'view'}
+        <!-- View Profile Tab - Read-only view of what others see -->
+        <div class="profile-view-card" class:monospace={$font === 'monospace'}>
+          <div class="profile-header-view">
+            <h1>
+              {#if profile.show_username}
+                @{$currentUser.username}
+              {:else}
+                Anon-{profile.anon_hash || '???'}
+              {/if}
+            </h1>
+            {#if profile.show_username && profile.anon_hash}
+              <span class="encrypted-name-view">Anon-{profile.anon_hash}</span>
+            {/if}
+            <div class="profile-meta">
+              <span>Member since {new Date(profile.created_at || $currentUser.created_at).toLocaleDateString()}</span>
+              <span>·</span>
+              <span>{profile.post_count || 0} posts</span>
+            </div>
           </div>
+
+          {#if profile.show_starseed_type && profile.starseed_type && STARSEED_TYPES_DISPLAY[profile.starseed_type]}
+            <div class="profile-section-view">
+              <div class="starseed-badge-view">
+                <span class="starseed-name-view">{STARSEED_TYPES_DISPLAY[profile.starseed_type].name}</span>
+                <span class="starseed-desc-view">{STARSEED_TYPES_DISPLAY[profile.starseed_type].description}</span>
+              </div>
+            </div>
+          {/if}
+
+          {#if profile.bio}
+            <div class="profile-section-view">
+              <p class="bio-text-view">{profile.bio}</p>
+            </div>
+          {/if}
+
+          {#if profile.show_interests && profile.interests && profile.interests.length > 0}
+            <div class="profile-section-view">
+              <div class="interests-list-view">
+                {#each profile.interests as interest}
+                  <span class="interest-tag-view">{interest}</span>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if profile.social_handle}
+            <div class="profile-section-view">
+              <a href="https://{profile.social_handle.replace(/^@/, '')}" target="_blank" rel="noopener noreferrer" class="social-link-view">
+                {profile.social_handle}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <line x1="10" y1="14" x2="21" y2="3"></line>
+                </svg>
+              </a>
+            </div>
+          {/if}
         </div>
-      </section>
+      {/if}
 
-      <!-- Starseed Type -->
-      <section class="profile-section">
-        <h3>Your Starseed Origin</h3>
-        <p class="section-desc">Select the starseed type you resonate with most</p>
-        
-        <div class="starseed-select-wrapper">
-          <select 
-            class="starseed-select"
-            value={STARSEED_TYPES.find(t => t.id === profile.starseed_type) ? profile.starseed_type : (profile.starseed_type && !showCustomInput ? 'custom' : '')}
-            on:change={handleStarseedChange}
-          >
-            <option value="">Select your origin...</option>
-            {#each STARSEED_TYPES as type}
-              <option value={type.id}>{type.name}</option>
-            {/each}
-            <option value="custom">Other (Custom)</option>
-          </select>
-        </div>
-
-        {#if showCustomInput}
-          <div class="custom-starseed-input">
-            <input 
-              type="text" 
-              bind:value={customStarseedType}
-              placeholder="Enter your starseed origin..."
-              maxlength="50"
-              on:keydown={(e) => e.key === 'Enter' && saveCustomStarseed()}
-            />
-            <button class="custom-save-btn" on:click={saveCustomStarseed}>Save</button>
+      {#if activeTab === 'settings'}
+        <!-- Settings Tab Content -->
+        <!-- Profile Editing -->
+        <section class="profile-section">
+          <h3>Your Starseed Origin</h3>
+          <p class="section-desc">Select the starseed type you resonate with most</p>
+          
+          <div class="starseed-select-wrapper">
+            <select 
+              class="starseed-select"
+              value={STARSEED_TYPES.find(t => t.id === profile.starseed_type) ? profile.starseed_type : (profile.starseed_type && !showCustomInput ? 'custom' : '')}
+              on:change={handleStarseedChange}
+            >
+              <option value="">Select your origin...</option>
+              {#each STARSEED_TYPES as type}
+                <option value={type.id}>{type.name}</option>
+              {/each}
+              <option value="custom">Other (Custom)</option>
+            </select>
           </div>
-        {/if}
 
-        {#if profile.starseed_type && !showCustomInput}
-          <div class="selected-starseed">
-            <span class="selected-label">Selected:</span>
-            <span class="selected-value">
-              {STARSEED_TYPES.find(t => t.id === profile.starseed_type)?.name || profile.starseed_type}
-            </span>
-          </div>
-        {/if}
+          {#if showCustomInput}
+            <div class="custom-starseed-input">
+              <input 
+                type="text" 
+                bind:value={customStarseedType}
+                placeholder="Enter your starseed origin..."
+                maxlength="50"
+                on:keydown={(e) => e.key === 'Enter' && saveCustomStarseed()}
+              />
+              <button class="custom-save-btn" on:click={saveCustomStarseed}>Save</button>
+            </div>
+          {/if}
 
-        <label class="toggle-option">
-          <input type="checkbox" bind:checked={profile.show_starseed_type} />
-          <span>Show starseed type on my profile</span>
-        </label>
-      </section>
+          {#if profile.starseed_type && !showCustomInput}
+            <div class="selected-starseed">
+              <span class="selected-label">Selected:</span>
+              <span class="selected-value">
+                {STARSEED_TYPES.find(t => t.id === profile.starseed_type)?.name || profile.starseed_type}
+              </span>
+            </div>
+          {/if}
 
-      <!-- Interests -->
-      <section class="profile-section">
-        <h3>Spiritual Interests</h3>
-        <p class="section-desc">Select topics you're interested in</p>
-        
-        {#if profile.interests.length > 0}
-          <div class="selected-interests">
-            <span class="interests-label">Your interests ({profile.interests.length}):</span>
-            <div class="selected-interests-list">
-              {#each profile.interests as interest}
+          <label class="toggle-option">
+            <input type="checkbox" bind:checked={profile.show_starseed_type} />
+            <span>Show starseed type on my profile</span>
+          </label>
+        </section>
+
+        <!-- Interests -->
+        <section class="profile-section">
+          <h3>Spiritual Interests</h3>
+          <p class="section-desc">Select topics you're interested in</p>
+          
+          {#if profile.interests.length > 0}
+            <div class="selected-interests">
+              <span class="interests-label">Your interests ({profile.interests.length}):</span>
+              <div class="selected-interests-list">
+                {#each profile.interests as interest}
+                  <button 
+                    class="interest-tag selected"
+                    on:click={() => removeInterest(interest)}
+                    title="Click to remove"
+                  >
+                    {interest}
+                    <span class="remove-x">×</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div class="available-interests">
+            <span class="interests-label">Add interests:</span>
+            <div class="interests-scroll-container">
+              {#each availableInterests as interest}
                 <button 
-                  class="interest-tag selected"
-                  on:click={() => removeInterest(interest)}
-                  title="Click to remove"
+                  class="interest-tag"
+                  on:click={() => addInterest(interest)}
+                  title="Click to add"
                 >
                   {interest}
-                  <span class="remove-x">×</span>
                 </button>
               {/each}
             </div>
           </div>
-        {/if}
 
-        <div class="available-interests">
-          <span class="interests-label">Add interests:</span>
-          <div class="interests-scroll-container">
-            {#each availableInterests as interest}
-              <button 
-                class="interest-tag"
-                on:click={() => addInterest(interest)}
-                title="Click to add"
-              >
-                {interest}
-              </button>
-            {/each}
+          <label class="toggle-option">
+            <input type="checkbox" bind:checked={profile.show_interests} />
+            <span>Show interests on my profile</span>
+          </label>
+        </section>
+
+        <!-- Bio -->
+        <section class="profile-section">
+          <h3>About You</h3>
+          <p class="section-desc">Share a bit about your spiritual journey (optional)</p>
+          
+          <textarea 
+            bind:value={profile.bio}
+            placeholder="Tell others about your awakening journey, experiences, or what brings you here..."
+            rows="4"
+            maxlength="500"
+          ></textarea>
+          <span class="char-count">{profile.bio.length}/500</span>
+        </section>
+
+        <!-- Privacy Settings -->
+        <section class="profile-section">
+          <h3>Privacy Settings</h3>
+          <p class="section-desc">Control who can see your profile information</p>
+          
+          <label class="toggle-option">
+            <input type="checkbox" bind:checked={profile.show_username} />
+            <div class="toggle-info">
+              <span>Show username</span>
+              <span class="toggle-desc">When enabled, your username will be displayed. When disabled, your encrypted name (Anon-{$currentUser?.anon_hash || 'hash'}) will be shown instead.</span>
+            </div>
+          </label>
+
+          <label class="toggle-option">
+            <input type="checkbox" bind:checked={profile.is_public} />
+            <div class="toggle-info">
+              <span>Public profile</span>
+              <span class="toggle-desc">When enabled, anyone can view your profile. When disabled, only members of communities you both belong to can see your profile.</span>
+            </div>
+          </label>
+        </section>
+
+        <!-- Social Handle -->
+        <section class="profile-section">
+          <h3>Social Profile</h3>
+          <p class="section-desc">Add a social media handle to your profile (optional)</p>
+          
+          <div class="social-handle-input">
+            <input 
+              type="text" 
+              bind:value={profile.social_handle}
+              placeholder="e.g., @yourhandle or yourhandle"
+              maxlength="100"
+            />
+            <span class="char-count">{(profile.social_handle || '').length}/100</span>
           </div>
-        </div>
+          <p class="input-hint">You can add only one social handle. This will be visible on your public profile.</p>
+        </section>
 
-        <label class="toggle-option">
-          <input type="checkbox" bind:checked={profile.show_interests} />
-          <span>Show interests on my profile</span>
-        </label>
-      </section>
+        <!-- Appearance -->
+        <section class="profile-section">
+          <h3>Appearance</h3>
+          
+          <div class="appearance-option">
+            <span>Font</span>
+            <button class="font-btn" on:click={() => font.toggle()}>
+              {$font === 'monospace' ? 'Monospace' : 'Default'}
+            </button>
+          </div>
+        </section>
 
-      <!-- Bio -->
-      <section class="profile-section">
-        <h3>About You</h3>
-        <p class="section-desc">Share a bit about your spiritual journey (optional)</p>
-        
-        <textarea 
-          bind:value={profile.bio}
-          placeholder="Tell others about your awakening journey, experiences, or what brings you here..."
-          rows="4"
-          maxlength="500"
-        ></textarea>
-        <span class="char-count">{profile.bio.length}/500</span>
-      </section>
-
-      <!-- Theme -->
-      <section class="profile-section">
-        <h3>Appearance</h3>
-        <div class="theme-toggle-section">
-          <span>Theme</span>
-          <button class="theme-btn" on:click={() => theme.toggle()}>
-            {$theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
+        <!-- Save Button -->
+        <div class="save-section">
+          {#if message}
+            <div class="message" class:success={messageType === 'success'} class:error={messageType === 'error'}>
+              {message}
+            </div>
+          {/if}
+          
+          <button class="save-btn" on:click={saveProfile} disabled={saving}>
+            {saving ? 'Saving...' : 'Save Settings'}
           </button>
         </div>
-      </section>
 
-      <!-- Save Button -->
-      <div class="save-section">
-        {#if message}
-          <div class="message" class:success={messageType === 'success'} class:error={messageType === 'error'}>
-            {message}
-          </div>
-        {/if}
-        
-        <button class="save-btn" on:click={saveProfile} disabled={saving}>
-          {saving ? 'Saving...' : 'Save Profile'}
-        </button>
-      </div>
-
-      <!-- Danger Zone -->
-      <section class="profile-section danger-zone">
-        <h3>Account</h3>
-        <button class="logout-btn" on:click={handleLogout}>
-          Sign Out
-        </button>
-      </section>
+        <!-- Danger Zone -->
+        <section class="profile-section danger-zone">
+          <h3>Account</h3>
+          <button class="logout-btn" on:click={handleLogout}>
+            Sign Out
+          </button>
+        </section>
+      {/if}
     </div>
   {/if}
 </div>
@@ -383,6 +543,146 @@
     padding: 24px 0;
   }
 
+  /* Tabs */
+  .tabs {
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid var(--border-color);
+    margin-bottom: 24px;
+  }
+
+  .tab-btn {
+    padding: 12px 24px;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-secondary);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    margin-bottom: -1px;
+  }
+
+  .tab-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .tab-btn.active {
+    color: var(--text-primary);
+    border-bottom-color: var(--text-primary);
+  }
+
+  /* View Profile Styles - Simplified */
+  .profile-view-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 24px;
+    font-family: inherit;
+  }
+
+  .profile-view-card.monospace {
+    font-family: 'Courier New', Courier, 'Lucida Console', monospace;
+  }
+
+  .profile-header-view {
+    margin-bottom: 24px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .profile-header-view h1 {
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0 0 8px 0;
+  }
+
+  .encrypted-name-view {
+    display: block;
+    font-size: 13px;
+    color: var(--text-secondary);
+    font-style: italic;
+    margin-bottom: 8px;
+  }
+
+  .profile-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .profile-section-view {
+    margin-bottom: 20px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .profile-section-view:last-of-type {
+    border-bottom: none;
+    margin-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .starseed-badge-view {
+    padding: 12px 0;
+  }
+
+  .starseed-name-view {
+    display: block;
+    font-weight: 600;
+    font-size: 16px;
+    color: var(--text-primary);
+    margin-bottom: 4px;
+  }
+
+  .starseed-desc-view {
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  .bio-text-view {
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    margin: 0;
+  }
+
+  .interests-list-view {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .interest-tag-view {
+    padding: 6px 12px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .social-link-view {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent-color);
+    font-size: 14px;
+    text-decoration: none;
+    transition: opacity 0.2s;
+  }
+
+  .social-link-view:hover {
+    opacity: 0.8;
+    text-decoration: underline;
+  }
+
   .profile-section {
     margin-bottom: 32px;
     padding-bottom: 32px;
@@ -413,18 +713,6 @@
     gap: 16px;
   }
 
-  .profile-avatar {
-    width: 72px;
-    height: 72px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    font-size: 28px;
-    color: var(--btn-text, #000);
-  }
 
   .profile-identity h2 {
     font-size: 20px;
@@ -628,11 +916,79 @@
     color: var(--text-secondary);
   }
 
+  .toggle-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    cursor: pointer;
+    font-size: 14px;
+    color: var(--text-secondary);
+    padding: 12px 0;
+  }
+
   .toggle-option input[type="checkbox"] {
     width: 18px;
     height: 18px;
     accent-color: var(--accent-color);
     cursor: pointer;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+
+  .toggle-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+  }
+
+  .toggle-info > span:first-child {
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .toggle-desc {
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+  }
+
+  /* Social Handle Input */
+  .social-handle-input {
+    position: relative;
+    margin-bottom: 8px;
+  }
+
+  .social-handle-input input {
+    width: 100%;
+    padding: 12px 16px;
+    padding-right: 60px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--text-primary);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+
+  .social-handle-input input:focus {
+    border-color: var(--text-primary);
+  }
+
+  .social-handle-input .char-count {
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .input-hint {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-top: 8px;
   }
 
   /* Bio Textarea */
@@ -667,18 +1023,24 @@
   }
 
   /* Theme Toggle */
-  .theme-toggle-section {
+  .appearance-option {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border-color);
   }
 
-  .theme-toggle-section span {
+  .appearance-option:last-child {
+    border-bottom: none;
+  }
+
+  .appearance-option span {
     font-size: 14px;
     color: var(--text-secondary);
   }
 
-  .theme-btn {
+  .font-btn {
     padding: 8px 16px;
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
@@ -689,7 +1051,7 @@
     transition: background 0.2s;
   }
 
-  .theme-btn:hover {
+  .font-btn:hover {
     background: var(--bg-hover);
   }
 

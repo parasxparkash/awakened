@@ -24,6 +24,8 @@
   let loading = true;
   let error = null;
   let startingConversation = false;
+  let canViewProfile = false;
+  let sharedCommunities = [];
 
   onMount(async () => {
     await loadUserProfile();
@@ -33,20 +35,74 @@
     loading = true;
     error = null;
 
-    const { data, error: fetchError } = await supabase
+    const { data: fetchError, error: err } = await supabase
       .from('users')
-      .select('id, username, anon_hash, starseed_type, interests, bio, show_starseed_type, show_interests, created_at, post_count')
+      .select('id, username, anon_hash, starseed_type, interests, bio, show_starseed_type, show_interests, show_username, is_public, social_handle, created_at, post_count')
       .eq('username', params.username)
       .single();
 
-    if (fetchError || !data) {
+    if (err || !fetchError) {
       error = 'User not found';
       loading = false;
       return;
     }
 
-    user = data;
+    user = fetchError;
+
+    // Check if profile is viewable
+    if (isOwnProfile()) {
+      // Always can view own profile
+      canViewProfile = true;
+    } else if (user.is_public) {
+      // Public profile - anyone can view
+      canViewProfile = true;
+    } else if ($isAuthenticated && $currentUser) {
+      // Private profile - check if users share communities
+      await checkSharedCommunities();
+    } else {
+      // Private profile and not authenticated
+      error = 'This profile is private. Sign in and join the same communities to view it.';
+      loading = false;
+      return;
+    }
+
     loading = false;
+  };
+
+  const checkSharedCommunities = async () => {
+    if (!user || !$currentUser) return;
+
+    // Get both users' subscribed boards
+    const { data: mySubs } = await supabase
+      .from('board_subscriptions')
+      .select('board_id')
+      .eq('user_id', $currentUser.id);
+
+    const { data: theirSubs } = await supabase
+      .from('board_subscriptions')
+      .select('board_id')
+      .eq('user_id', user.id);
+
+    if (mySubs && theirSubs) {
+      const myBoardIds = new Set(mySubs.map(s => s.board_id));
+      const shared = theirSubs.filter(s => myBoardIds.has(s.board_id));
+      
+      if (shared.length > 0) {
+        // Get board slugs for display
+        const boardIds = shared.map(s => s.board_id);
+        const { data: boards } = await supabase
+          .from('boards')
+          .select('slug')
+          .in('id', boardIds);
+        
+        sharedCommunities = boards?.map(b => b.slug) || [];
+        canViewProfile = true;
+      } else {
+        error = 'This profile is private. Join the same communities to view it.';
+      }
+    } else {
+      error = 'This profile is private. Join the same communities to view it.';
+    }
   };
 
   const startConversation = async () => {
@@ -137,17 +193,39 @@
   {:else if error}
     <div class="error-state">
       <p>{error}</p>
-      <a href="/" class="back-link">Go back home</a>
+      {#if !$isAuthenticated}
+        <a href="/auth/login" class="back-link">Sign in to view profile</a>
+      {:else}
+        <a href="/" class="back-link">Go back home</a>
+      {/if}
     </div>
-  {:else if user}
+  {:else if user && canViewProfile}
     <div class="profile-card">
       <!-- Profile Header -->
       <div class="profile-header">
-        <div class="profile-avatar">{user.username.charAt(0).toUpperCase()}</div>
         <div class="profile-info">
-          <h1>@{user.username}</h1>
+          <h1>
+            {#if user.show_username}
+              @{user.username}
+            {:else}
+              Anon-{user.anon_hash || '???'}
+            {/if}
+          </h1>
+          {#if user.show_username && user.username !== params.username}
+            <span class="encrypted-name">Anon-{user.anon_hash || '???'}</span>
+          {/if}
           <span class="member-since">Member since {new Date(user.created_at).toLocaleDateString()}</span>
           <span class="post-count">{user.post_count || 0} posts</span>
+          {#if !user.is_public && sharedCommunities.length > 0}
+            <div class="shared-communities">
+              <span class="communities-label">Shared communities:</span>
+              <div class="communities-list">
+                {#each sharedCommunities as slug}
+                  <a href="/b/{slug}" class="community-tag">/{slug}/</a>
+                {/each}
+              </div>
+            </div>
+          {/if}
         </div>
       </div>
 
@@ -179,6 +257,21 @@
               <span class="interest-tag">{interest}</span>
             {/each}
           </div>
+        </div>
+      {/if}
+
+      <!-- Social Handle -->
+      {#if user.social_handle}
+        <div class="profile-section">
+          <h3>Social</h3>
+          <a href="https://{user.social_handle.replace(/^@/, '')}" target="_blank" rel="noopener noreferrer" class="social-link">
+            {user.social_handle}
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
+            </svg>
+          </a>
         </div>
       {/if}
 
@@ -258,19 +351,6 @@
     margin-bottom: 20px;
   }
 
-  .profile-avatar {
-    width: 80px;
-    height: 80px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    font-size: 32px;
-    color: var(--btn-text, #000);
-    flex-shrink: 0;
-  }
 
   .profile-info {
     display: flex;
@@ -283,6 +363,62 @@
     font-weight: 700;
     color: var(--text-primary);
     margin: 0;
+  }
+
+  .encrypted-name {
+    font-size: 13px;
+    color: var(--text-secondary);
+    font-style: italic;
+  }
+
+  .shared-communities {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-color);
+  }
+
+  .communities-label {
+    display: block;
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+  }
+
+  .communities-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .community-tag {
+    padding: 4px 10px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-decoration: none;
+    transition: all 0.2s;
+  }
+
+  .community-tag:hover {
+    border-color: var(--text-primary);
+    color: var(--text-primary);
+  }
+
+  .social-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent-color);
+    font-size: 14px;
+    text-decoration: none;
+    transition: opacity 0.2s;
+  }
+
+  .social-link:hover {
+    opacity: 0.8;
+    text-decoration: underline;
   }
 
   .member-since {

@@ -25,11 +25,11 @@ export const handle: Handle = async ({ event, resolve }) => {
   // Content Security Policy
   const cspDirectives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'", // unsafe-inline needed for Svelte
-    "style-src 'self' 'unsafe-inline'",  // unsafe-inline needed for Svelte styles
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'", // unsafe-inline needed for Svelte, unsafe-eval for some libraries
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",  // Allow Google Fonts
+    "font-src 'self' data: https://fonts.gstatic.com",  // Allow Google Fonts
     "img-src 'self' data: https: blob:",
-    "font-src 'self' data:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.supabase.io",  // Allow Supabase connections
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

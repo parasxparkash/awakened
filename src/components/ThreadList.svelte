@@ -1,57 +1,80 @@
 <script>
+  import { formatTimeAgo } from '$lib/utils';
+  import { supabase } from '$lib/supabase';
+
   export let threads = [];
   export let showStats = false;
-
-  const formatTime = (timestamp) => {
-    if (!timestamp) return '';
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diff = Math.floor((now - date) / 1000);
-    
-    // Less than 60 seconds - show seconds
-    if (diff < 60) return `${diff}s ago`;
-    
-    // Less than 60 minutes - show minutes and seconds
-    if (diff < 3600) {
-      const mins = Math.floor(diff / 60);
-      const secs = diff % 60;
-      return secs > 0 ? `${mins}m ${secs}s ago` : `${mins}m ago`;
-    }
-    
-    // Less than 24 hours - show hours and minutes
-    if (diff < 86400) {
-      const hrs = Math.floor(diff / 3600);
-      const mins = Math.floor((diff % 3600) / 60);
-      return mins > 0 ? `${hrs}h ${mins}m ago` : `${hrs}h ago`;
-    }
-    
-    // Days
-    const days = Math.floor(diff / 86400);
-    const hrs = Math.floor((diff % 86400) / 3600);
-    return hrs > 0 ? `${days}d ${hrs}h ago` : `${days}d ago`;
-  };
+  export let isModerator = false; // Whether current user is a board moderator
+  export let boardId = null; // Board ID for pinning threads
+  export let onThreadUpdate = null; // Callback when thread is updated (for reloading)
 
   const formatUpvotes = (count) => {
     if (!count || count === 0) return '0';
     if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
     return count.toString();
   };
+
+  const pinThread = async (threadId, currentlyPinned, event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    
+    if (!isModerator || !boardId) return;
+
+    try {
+      const { error } = await supabase.rpc('pin_thread_as_mod', {
+        p_thread_id: threadId,
+        p_pinned: !currentlyPinned
+      });
+
+      if (error) {
+        alert(error.message || 'Failed to pin/unpin thread');
+        return;
+      }
+
+      // Update local state
+      const thread = threads.find(t => t.id === threadId);
+      if (thread) {
+        thread.pinned = !currentlyPinned;
+        threads = threads; // Trigger reactivity
+      }
+
+      // Notify parent to reload threads if callback provided
+      if (onThreadUpdate) {
+        onThreadUpdate();
+      }
+    } catch (err) {
+      console.error('Error pinning thread:', err);
+      alert('Failed to pin/unpin thread');
+    }
+  };
 </script>
 
 <div class="thread-list">
   {#each threads as t}
-    <a href={`/t/${t.id}`} class="thread-item">
-      {#if showStats && t.totalUpvotes !== undefined}
-        <div class="upvote-badge" class:has-votes={t.totalUpvotes > 0}>
-          <span>{formatUpvotes(t.totalUpvotes)}</span>
-        </div>
+    <div class="thread-item-wrapper">
+      <a href={`/t/${t.id}`} class="thread-item">
+        {#if showStats && t.totalUpvotes !== undefined}
+          <div class="upvote-badge" class:has-votes={t.totalUpvotes > 0}>
+            <span>{formatUpvotes(t.totalUpvotes)}</span>
+          </div>
+        {/if}
+        {#if t.pinned}
+          <span class="pin-badge">Pinned</span>
+        {/if}
+        <span class="thread-title">{t.title}</span>
+        <span class="thread-time">{formatTimeAgo(t.created_at)}</span>
+      </a>
+      {#if isModerator}
+        <button 
+          class="pin-btn" 
+          class:pinned={t.pinned}
+          on:click={(e) => pinThread(t.id, t.pinned, e)}
+          title={t.pinned ? 'Unpin thread' : 'Pin thread'}
+        >
+          {t.pinned ? '📌' : '📍'}
+        </button>
       {/if}
-      {#if t.pinned}
-        <span class="pin-badge">Pinned</span>
-      {/if}
-      <span class="thread-title">{t.title}</span>
-      <span class="thread-time">{formatTime(t.created_at)}</span>
-    </a>
+    </div>
   {:else}
     <div class="empty">
       <p>No threads yet</p>
@@ -141,10 +164,20 @@
 
   /* Responsive */
   @media (max-width: 768px) {
+    .thread-item-wrapper {
+      flex-wrap: wrap;
+    }
+
     .thread-item {
       padding: 12px 16px;
       gap: 10px;
       flex-wrap: wrap;
+    }
+
+    .pin-btn {
+      margin-right: 8px;
+      padding: 6px 10px;
+      font-size: 14px;
     }
 
     .pin-badge {
@@ -184,8 +217,18 @@
   }
 
   @media (max-width: 480px) {
+    .thread-item-wrapper {
+      flex-wrap: wrap;
+    }
+
     .thread-item {
       padding: 10px 12px;
+    }
+
+    .pin-btn {
+      margin-right: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
     }
 
     .thread-title {

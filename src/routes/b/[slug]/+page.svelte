@@ -18,13 +18,21 @@
   let subscriptionLoading = false;
   
   // Tab state
-  let activeTab = 'threads'; // 'threads' or 'members'
+  let activeTab = 'threads'; // 'threads', 'members', or 'settings'
   
   // Members state
   let members = [];
   let membersLoading = false;
   let isModerator = false;
+  let isCreator = false; // Board creator (admin)
   let roleChanging = null; // user_id of member whose role is being changed
+  let removingMemberId = null; // user_id of member being removed
+  
+  // Settings state
+  let settingsDescription = '';
+  let settingsIsSensitive = false;
+  let settingsSaving = false;
+  let settingsDeleting = false;
   
   // Pagination
   const THREADS_PER_PAGE = 20;
@@ -92,10 +100,11 @@
     subscriptionLoading = false;
   };
 
-  // Check subscription when auth state changes
+  // Check subscription when auth state changes or board loads
   $: if ($isAuthenticated && $currentUser?.id && board?.id) {
     checkSubscription();
     checkModerator();
+    checkCreator();
   }
   
   // Check if current user is a moderator of this board
@@ -107,6 +116,23 @@
     
     const { data } = await supabase.rpc('is_board_moderator', { board_uuid: board.id });
     isModerator = !!data;
+  };
+  
+  // Check if current user is the board creator
+  const checkCreator = async () => {
+    if (!$isAuthenticated || !$currentUser?.id || !board?.id) {
+      isCreator = false;
+      return;
+    }
+    
+    const { data } = await supabase.rpc('is_board_creator', { board_uuid: board.id });
+    isCreator = !!data;
+    
+    // Initialize settings when creator is detected
+    if (isCreator && activeTab === 'settings') {
+      settingsDescription = board.description || '';
+      settingsIsSensitive = board.is_sensitive || false;
+    }
   };
   
   // Load members of this board
@@ -140,7 +166,6 @@
       if (error) {
         alert(error.message || 'Failed to change role');
       } else {
-        // Reload members to reflect the change
         await loadMembers();
       }
     } catch (err) {
@@ -150,6 +175,28 @@
     
     roleChanging = null;
   };
+
+  // Remove member (admins only, not creator)
+  const removeMember = async (userId) => {
+    if (!board?.id || !isModerator || userId === board?.creator_id) return;
+    if (!confirm('Remove this member from the board? They can rejoin later.')) return;
+
+    removingMemberId = userId;
+    try {
+      const { error } = await supabase.rpc('remove_board_member', {
+        target_user_id: userId,
+        p_board_id: board.id
+      });
+      if (error) throw error;
+      await loadMembers();
+      board.member_count = Math.max(0, (board.member_count || 1) - 1);
+      board = board;
+    } catch (err) {
+      console.error('Remove member error:', err);
+      alert(err?.message || 'Failed to remove member.');
+    }
+    removingMemberId = null;
+  };
   
   // Switch tab
   const switchTab = (tab) => {
@@ -157,6 +204,70 @@
     if (tab === 'members' && members.length === 0) {
       loadMembers();
     }
+    if (tab === 'settings' && isCreator && board) {
+      settingsDescription = board.description || '';
+      settingsIsSensitive = board.is_sensitive || false;
+    }
+  };
+  
+  // Save board settings
+  const saveSettings = async () => {
+    if (!board?.id || !isCreator) return;
+    
+    settingsSaving = true;
+    try {
+      const { error } = await supabase.rpc('update_board_settings', {
+        p_board_id: board.id,
+        p_description: settingsDescription.trim() || null,
+        p_is_sensitive: settingsIsSensitive
+      });
+      
+      if (error) {
+        alert(error.message || 'Failed to update settings');
+      } else {
+        // Update local board object
+        board.description = settingsDescription.trim() || null;
+        board.is_sensitive = settingsIsSensitive;
+        board = board; // Trigger reactivity
+        alert('Settings saved successfully');
+      }
+    } catch (err) {
+      console.error('Save settings error:', err);
+      alert('Failed to save settings. Please try again.');
+    }
+    settingsSaving = false;
+  };
+  
+  // Delete board
+  const deleteBoard = async () => {
+    if (!board?.id || !isCreator) return;
+    
+    const confirmMessage = `Are you sure you want to delete this board?\n\nThis will permanently delete:\n- All threads\n- All posts\n- All member subscriptions\n\nThis action cannot be undone.`;
+    if (!confirm(confirmMessage)) return;
+    
+    const finalConfirm = prompt('Type the board slug to confirm deletion:');
+    if (finalConfirm !== board.slug) {
+      alert('Board slug does not match. Deletion cancelled.');
+      return;
+    }
+    
+    settingsDeleting = true;
+    try {
+      const { error } = await supabase.rpc('delete_board', {
+        p_board_id: board.id
+      });
+      
+      if (error) {
+        alert(error.message || 'Failed to delete board');
+      } else {
+        alert('Board deleted successfully');
+        goto('/boards');
+      }
+    } catch (err) {
+      console.error('Delete board error:', err);
+      alert('Failed to delete board. Please try again.');
+    }
+    settingsDeleting = false;
   };
 
   // Get paginated threads
@@ -167,94 +278,168 @@
     threads = allThreads.slice(start, end);
   }
 
-  // Load threads based on filter
+  // Load threads based on filter using optimized RPC functions with fallback
   async function loadThreads(filter) {
     if (!board) return;
     loading = true;
     currentPage = 1;
+    const offset = (currentPage - 1) * THREADS_PER_PAGE;
     
-    if (filter === 'latest') {
-      // Latest: Sort by creation date (pinned first)
-      const { data } = await supabase
-        .from('threads')
-        .select('*')
-        .eq('board_id', board.id)
-        .order('pinned', { ascending: false })
-        .order('created_at', { ascending: false });
-      allThreads = data || [];
-    } else if (filter === 'top') {
-      // Top: Sort by total upvotes across all posts in thread
-      const { data: threadData } = await supabase
-        .from('threads')
-        .select('*')
-        .eq('board_id', board.id);
-      
-      if (threadData && threadData.length > 0) {
-        const threadIds = threadData.map(t => t.id);
-        const { data: postStats } = await supabase
-          .from('posts')
-          .select('thread_id, upvote_count')
-          .in('thread_id', threadIds);
-        
-        const threadUpvotes = {};
-        (postStats || []).forEach(p => {
-          threadUpvotes[p.thread_id] = (threadUpvotes[p.thread_id] || 0) + (p.upvote_count || 0);
+    try {
+      if (filter === 'latest') {
+        // Latest: Try RPC function first, fallback to regular query
+        const { data, error } = await supabase.rpc('get_board_threads_latest', {
+          p_board_id: board.id,
+          lim: THREADS_PER_PAGE * 10,
+          off: offset
         });
         
-        allThreads = threadData.sort((a, b) => {
-          if (a.pinned && !b.pinned) return -1;
-          if (!a.pinned && b.pinned) return 1;
-          return (threadUpvotes[b.id] || 0) - (threadUpvotes[a.id] || 0);
-        });
-        
-        allThreads = allThreads.map(t => ({ ...t, totalUpvotes: threadUpvotes[t.id] || 0 }));
-      } else {
-        allThreads = [];
-      }
-    } else if (filter === 'popular') {
-      // Popular: Combination of recent activity + upvotes (weighted score)
-      const { data: threadData } = await supabase
-        .from('threads')
-        .select('*')
-        .eq('board_id', board.id);
-      
-      if (threadData && threadData.length > 0) {
-        const threadIds = threadData.map(t => t.id);
-        const { data: postStats } = await supabase
-          .from('posts')
-          .select('thread_id, upvote_count, created_at')
-          .in('thread_id', threadIds);
-        
-        const now = Date.now();
-        const threadScores = {};
-        const threadUpvotes = {};
-        const threadLastActivity = {};
-        
-        (postStats || []).forEach(p => {
-          threadUpvotes[p.thread_id] = (threadUpvotes[p.thread_id] || 0) + (p.upvote_count || 0);
-          const postTime = new Date(p.created_at).getTime();
-          if (!threadLastActivity[p.thread_id] || postTime > threadLastActivity[p.thread_id]) {
-            threadLastActivity[p.thread_id] = postTime;
+        if (error) {
+          // Fallback to regular query if RPC doesn't exist
+          const { data: threadData } = await supabase
+            .from('threads')
+            .select('*')
+            .eq('board_id', board.id)
+            .order('pinned', { ascending: false })
+            .order('created_at', { ascending: false })
+            .range(offset, offset + THREADS_PER_PAGE * 10 - 1);
+          
+          // Get upvote counts
+          const threadIds = (threadData || []).map(t => t.id);
+          if (threadIds.length > 0) {
+            const { data: postData } = await supabase
+              .from('posts')
+              .select('thread_id, upvote_count')
+              .in('thread_id', threadIds)
+              .eq('is_hidden', false);
+            
+            const upvoteMap = {};
+            (postData || []).forEach(p => {
+              upvoteMap[p.thread_id] = (upvoteMap[p.thread_id] || 0) + (p.upvote_count || 0);
+            });
+            
+            allThreads = (threadData || []).map(t => ({
+              ...t,
+              totalUpvotes: upvoteMap[t.id] || 0,
+              total_upvotes: upvoteMap[t.id] || 0
+            }));
+          } else {
+            allThreads = [];
           }
+        } else {
+          allThreads = (data || []).map(t => ({ ...t, totalUpvotes: Number(t.total_upvotes || 0) }));
+        }
+      } else if (filter === 'top') {
+        // Top: Try RPC function first, fallback to regular query
+        const { data, error } = await supabase.rpc('get_board_threads_top', {
+          p_board_id: board.id,
+          lim: THREADS_PER_PAGE * 10,
+          off: offset
         });
         
-        threadData.forEach(t => {
-          const upvotes = threadUpvotes[t.id] || 0;
-          const lastActivity = threadLastActivity[t.id] || new Date(t.created_at).getTime();
-          const hoursAgo = (now - lastActivity) / (1000 * 60 * 60);
-          threadScores[t.id] = upvotes / Math.pow(hoursAgo + 2, 1.5);
+        if (error) {
+          // Fallback: get threads and sort by upvotes
+          const { data: threadData } = await supabase
+            .from('threads')
+            .select('*')
+            .eq('board_id', board.id)
+            .range(offset, offset + THREADS_PER_PAGE * 10 - 1);
+          
+          const threadIds = (threadData || []).map(t => t.id);
+          if (threadIds.length > 0) {
+            const { data: postData } = await supabase
+              .from('posts')
+              .select('thread_id, upvote_count')
+              .in('thread_id', threadIds)
+              .eq('is_hidden', false);
+            
+            const upvoteMap = {};
+            (postData || []).forEach(p => {
+              upvoteMap[p.thread_id] = (upvoteMap[p.thread_id] || 0) + (p.upvote_count || 0);
+            });
+            
+            allThreads = (threadData || []).map(t => ({
+              ...t,
+              totalUpvotes: upvoteMap[t.id] || 0,
+              total_upvotes: upvoteMap[t.id] || 0
+            })).sort((a, b) => {
+              if (a.pinned && !b.pinned) return -1;
+              if (!a.pinned && b.pinned) return 1;
+              return (b.totalUpvotes || 0) - (a.totalUpvotes || 0);
+            });
+          } else {
+            allThreads = [];
+          }
+        } else {
+          allThreads = (data || []).map(t => ({ ...t, totalUpvotes: Number(t.total_upvotes || 0) }));
+        }
+      } else if (filter === 'popular') {
+        // Popular: Try RPC function first, fallback to regular query
+        const { data, error } = await supabase.rpc('get_board_threads_popular', {
+          p_board_id: board.id,
+          lim: THREADS_PER_PAGE * 10,
+          off: offset,
+          time_window_hours: 168 // 7 days
         });
         
-        allThreads = threadData.sort((a, b) => {
-          if (a.pinned && !b.pinned) return -1;
-          if (!a.pinned && b.pinned) return 1;
-          return (threadScores[b.id] || 0) - (threadScores[a.id] || 0);
-        });
-        
-        allThreads = allThreads.map(t => ({ ...t, totalUpvotes: threadUpvotes[t.id] || 0 }));
-      } else {
-        allThreads = [];
+        if (error) {
+          // Fallback: get threads from last 7 days and calculate popularity
+          const sevenDaysAgo = new Date();
+          sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+          
+          const { data: threadData } = await supabase
+            .from('threads')
+            .select('*')
+            .eq('board_id', board.id)
+            .gte('created_at', sevenDaysAgo.toISOString())
+            .range(offset, offset + THREADS_PER_PAGE * 10 - 1);
+          
+          const threadIds = (threadData || []).map(t => t.id);
+          if (threadIds.length > 0) {
+            const { data: postData } = await supabase
+              .from('posts')
+              .select('thread_id, upvote_count, created_at')
+              .in('thread_id', threadIds)
+              .eq('is_hidden', false)
+              .gte('created_at', sevenDaysAgo.toISOString());
+            
+            const upvoteMap = {};
+            const lastActivityMap = {};
+            (postData || []).forEach(p => {
+              upvoteMap[p.thread_id] = (upvoteMap[p.thread_id] || 0) + (p.upvote_count || 0);
+              if (!lastActivityMap[p.thread_id] || new Date(p.created_at) > new Date(lastActivityMap[p.thread_id])) {
+                lastActivityMap[p.thread_id] = p.created_at;
+              }
+            });
+            
+            allThreads = (threadData || []).map(t => {
+              const hoursAgo = (Date.now() - new Date(lastActivityMap[t.id] || t.created_at).getTime()) / (1000 * 60 * 60);
+              const popularityScore = (upvoteMap[t.id] || 0) / Math.pow(Math.max(hoursAgo, 0.1) + 2, 1.5);
+              return {
+                ...t,
+                totalUpvotes: upvoteMap[t.id] || 0,
+                total_upvotes: upvoteMap[t.id] || 0,
+                popularity_score: popularityScore
+              };
+            }).sort((a, b) => {
+              if (a.pinned && !b.pinned) return -1;
+              if (!a.pinned && b.pinned) return 1;
+              return (b.popularity_score || 0) - (a.popularity_score || 0);
+            });
+          } else {
+            allThreads = [];
+          }
+        } else {
+          allThreads = (data || []).map(t => ({ 
+            ...t, 
+            totalUpvotes: Number(t.total_upvotes || 0),
+            popularity_score: Number(t.popularity_score || 0)
+          }));
+        }
       }
+    } catch (err) {
+      console.error('Error loading threads:', err);
+      allThreads = [];
     }
     
     loading = false;
@@ -297,6 +482,9 @@
   // get board
   supabase.from('boards').select('*').eq('slug', params.slug).single().then(({ data }) => {
     board = data;
+    if (board && $isAuthenticated && $currentUser?.id) {
+      checkSubscription();
+    }
     loadThreads(activeFilter);
   });
 </script>
@@ -367,9 +555,6 @@
         class:active={activeTab === 'threads'}
         on:click={() => switchTab('threads')}
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-        </svg>
         Threads
       </button>
       <button 
@@ -377,24 +562,34 @@
         class:active={activeTab === 'members'}
         on:click={() => switchTab('members')}
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-          <circle cx="9" cy="7" r="4"></circle>
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-        </svg>
         Members
       </button>
+      {#if isCreator}
+        <button 
+          class="tab-btn" 
+          class:active={activeTab === 'settings'}
+          on:click={() => switchTab('settings')}
+        >
+          Settings
+        </button>
+      {/if}
     </div>
     
     {#if showSearch && activeTab === 'threads'}
       <div class="search-bar">
-        <input 
-          type="text" 
-          placeholder="Search threads..." 
-          bind:value={searchQuery}
-          on:keydown={(e) => e.key === 'Enter' && handleSearch()}
-        />
+        <div class="search-box">
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.35-4.35"></path>
+          </svg>
+          <input 
+            type="text" 
+            placeholder="Search threads..." 
+            bind:value={searchQuery}
+            on:keydown={(e) => e.key === 'Enter' && handleSearch()}
+            class="search-input"
+          />
+        </div>
         <button class="search-action" on:click={handleSearch}>Search</button>
         {#if searchQuery}
           <button class="search-clear" on:click={clearSearch}>Clear</button>
@@ -409,7 +604,13 @@
         <span>Loading threads...</span>
       </div>
     {:else}
-      <ThreadList {threads} showStats={activeFilter !== 'latest'} />
+      <ThreadList 
+        {threads} 
+        showStats={false} 
+        isModerator={isModerator} 
+        boardId={board?.id}
+        onThreadUpdate={() => loadThreads(activeFilter)}
+      />
       
       {#if totalPages > 1}
         <div class="pagination">
@@ -464,11 +665,13 @@
             <span class="member-col name-col">Member</span>
             <span class="member-col status-col">Status</span>
             <span class="member-col date-col">Joined</span>
+            {#if isModerator}
+              <span class="member-col actions-col">Actions</span>
+            {/if}
           </div>
           {#each members as member}
             <div class="member-row" class:is-moderator={member.role === 'moderator'}>
               <div class="member-col name-col">
-                <div class="member-avatar">{member.username?.charAt(0).toUpperCase() || '?'}</div>
                 <a href="/u/{member.username}" class="member-name">
                   @{member.username}
                   {#if member.role === 'moderator'}
@@ -499,8 +702,85 @@
               <div class="member-col date-col">
                 <span class="join-date">{new Date(member.joined_at).toLocaleDateString()}</span>
               </div>
+              {#if isModerator}
+                <div class="member-col actions-col">
+                  {#if member.user_id !== board?.creator_id}
+                    <button 
+                      type="button"
+                      class="remove-member-btn"
+                      disabled={removingMemberId === member.user_id}
+                      on:click={() => removeMember(member.user_id)}
+                      title="Remove from board"
+                    >
+                      {removingMemberId === member.user_id ? '…' : 'Remove'}
+                    </button>
+                  {:else}
+                    <span class="no-action">—</span>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/each}
+        </div>
+      {/if}
+    </div>
+  {:else if activeTab === 'settings'}
+    <div class="settings-tab">
+      {#if !isCreator}
+        <div class="access-denied">
+          <p>Only the board creator can access settings.</p>
+        </div>
+      {:else}
+        <div class="settings-form">
+          <div class="settings-section">
+            <h2>Board Information</h2>
+            
+            <div class="field">
+              <label for="settings-description">Description</label>
+              <textarea 
+                id="settings-description"
+                bind:value={settingsDescription}
+                placeholder="Describe what this board is about..."
+                rows="4"
+                disabled={settingsSaving || settingsDeleting}
+              ></textarea>
+            </div>
+            
+            <div class="field checkbox-field">
+              <label>
+                <input 
+                  type="checkbox" 
+                  bind:checked={settingsIsSensitive}
+                  disabled={settingsSaving || settingsDeleting}
+                />
+                Sensitive content (posts require moderator approval)
+              </label>
+            </div>
+            
+            <div class="settings-actions">
+              <button 
+                class="save-btn"
+                on:click={saveSettings}
+                disabled={settingsSaving || settingsDeleting}
+              >
+                {settingsSaving ? 'Saving...' : 'Save Settings'}
+              </button>
+            </div>
+          </div>
+          
+          <div class="settings-section danger-zone">
+            <h2>Danger Zone</h2>
+            <p class="danger-warning">
+              Deleting this board will permanently remove all threads, posts, and member subscriptions. This action cannot be undone.
+            </p>
+            <button 
+              class="delete-btn"
+              on:click={deleteBoard}
+              disabled={settingsSaving || settingsDeleting}
+            >
+              {settingsDeleting ? 'Deleting...' : 'Delete Board'}
+            </button>
+          </div>
         </div>
       {/if}
     </div>
@@ -668,19 +948,40 @@
     display: flex;
     gap: 8px;
     margin-top: 16px;
+    align-items: center;
   }
 
-  .search-bar input {
+  .search-box {
+    position: relative;
     flex: 1;
-    padding: 10px 14px;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-secondary);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .search-input {
+    width: 100%;
+    padding: 10px 12px 10px 38px;
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
     color: var(--text-primary);
     font-size: 14px;
+    outline: none;
+    transition: border-color 0.2s;
   }
 
-  .search-bar input:focus {
-    outline: none;
+  .search-input::placeholder {
+    color: var(--text-secondary);
+  }
+
+  .search-input:focus {
     border-color: var(--text-primary);
   }
 
@@ -720,7 +1021,6 @@
   .tab-btn {
     display: flex;
     align-items: center;
-    gap: 8px;
     padding: 12px 20px;
     background: none;
     border: none;
@@ -740,10 +1040,6 @@
   .tab-btn.active {
     color: var(--text-primary);
     border-bottom-color: var(--accent-color);
-  }
-
-  .tab-btn svg {
-    flex-shrink: 0;
   }
 
   /* Members Tab */
@@ -823,18 +1119,35 @@
     justify-content: flex-end;
   }
 
-  .member-avatar {
-    width: 36px;
-    height: 36px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 14px;
-    color: var(--btn-text, #000);
-    flex-shrink: 0;
+  .actions-col {
+    flex: 0 0 90px;
+    justify-content: flex-end;
+  }
+
+  .remove-member-btn {
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .remove-member-btn:hover:not(:disabled) {
+    border-color: #ef4444;
+    color: #ef4444;
+  }
+
+  .remove-member-btn:disabled {
+    opacity: 0.5;
+    cursor: wait;
+  }
+
+  .no-action {
+    color: var(--text-secondary);
+    font-size: 13px;
   }
 
   .member-name {
@@ -981,6 +1294,162 @@
     color: var(--text-secondary);
   }
 
+  /* Settings Tab */
+  .settings-tab {
+    padding: 0;
+  }
+
+  .access-denied {
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--text-secondary);
+  }
+
+  .settings-form {
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+  }
+
+  .settings-section {
+    padding: 24px 20px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .settings-section:last-child {
+    border-bottom: none;
+  }
+
+  .settings-section h2 {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0 0 20px 0;
+  }
+
+  .settings-section .field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+
+  .settings-section .field:last-child {
+    margin-bottom: 0;
+  }
+
+  .settings-section label {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .settings-section textarea {
+    padding: 10px 12px;
+    font-size: 14px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    border-radius: 6px;
+    outline: none;
+    transition: border-color 0.2s;
+    font-family: inherit;
+    resize: vertical;
+  }
+
+  .settings-section textarea:focus {
+    border-color: var(--accent-color);
+  }
+
+  .settings-section textarea:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .settings-section .checkbox-field label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .settings-section .checkbox-field input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    cursor: pointer;
+  }
+
+  .settings-section .checkbox-field input[type='checkbox']:disabled {
+    cursor: not-allowed;
+  }
+
+  .settings-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 24px;
+  }
+
+  .save-btn {
+    padding: 10px 20px;
+    font-size: 14px;
+    font-weight: 600;
+    background: var(--accent-color);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: opacity 0.2s;
+  }
+
+  .save-btn:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .save-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .danger-zone {
+    background: rgba(239, 68, 68, 0.05);
+    border: 1px solid rgba(239, 68, 68, 0.2);
+    border-radius: 8px;
+    margin: 0 20px;
+  }
+
+  .danger-zone h2 {
+    color: #ef4444;
+  }
+
+  .danger-warning {
+    color: var(--text-secondary);
+    font-size: 14px;
+    margin: 0 0 20px 0;
+    line-height: 1.5;
+  }
+
+  .delete-btn {
+    padding: 10px 20px;
+    font-size: 14px;
+    font-weight: 600;
+    background: #ef4444;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: opacity 0.2s;
+  }
+
+  .delete-btn:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .delete-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
   /* Responsive */
   @media (max-width: 768px) {
     .board-header {
@@ -1037,12 +1506,6 @@
     .tab-btn {
       padding: 10px 16px;
       font-size: 13px;
-      gap: 6px;
-    }
-
-    .tab-btn svg {
-      width: 14px;
-      height: 14px;
     }
 
     .members-header {
@@ -1052,12 +1515,6 @@
 
     .member-row {
       padding: 12px 16px;
-    }
-
-    .member-avatar {
-      width: 32px;
-      height: 32px;
-      font-size: 12px;
     }
 
     .member-name {
@@ -1159,7 +1616,11 @@
       flex-wrap: wrap;
     }
 
-    .search-bar input {
+    .search-box {
+      width: 100%;
+    }
+
+    .search-input {
       width: 100%;
     }
 
@@ -1202,10 +1663,12 @@
       order: 2;
     }
 
-    .member-avatar {
-      width: 28px;
-      height: 28px;
-      font-size: 11px;
+    .actions-col {
+      flex: none;
+      order: 4;
+      width: 100%;
+      justify-content: flex-start;
+      margin-top: 4px;
     }
 
     .member-name {

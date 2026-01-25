@@ -35,7 +35,10 @@ BEGIN
       p.created_at,
       t.title,
       b.slug AS board,
-      u.username,
+      CASE 
+        WHEN u.show_username = TRUE THEN u.username
+        ELSE NULL
+      END AS username,
       (p.upvote_count + (p.reply_count * 2))::NUMERIC * 
       (1.0 / (1.0 + EXTRACT(EPOCH FROM (NOW() - p.created_at)) / 86400.0 / 7.0)) AS popularity_score
     FROM posts p

@@ -2,6 +2,7 @@
   import { createEventDispatcher } from 'svelte';
   import { supabase } from '$lib/supabase';
   import { currentUser } from '$lib/stores';
+  import { sanitizeText } from '$lib/sanitize';
 
   export let post;
   
@@ -110,7 +111,7 @@
       <div class="modal-content">
         <div class="post-preview">
           <span class="preview-label">Reporting:</span>
-          <p class="preview-content">{post.content.slice(0, 100)}{post.content.length > 100 ? '...' : ''}</p>
+          <p class="preview-content">{sanitizeText(post.content.slice(0, 100))}{post.content.length > 100 ? '...' : ''}</p>
         </div>
 
         {#if error}

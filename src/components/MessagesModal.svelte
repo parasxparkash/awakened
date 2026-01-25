@@ -262,17 +262,16 @@
   <!-- Sidebar Conversation List -->
   <div class="messages-list-sidebar">
     {#each $conversations as conv}
-      {@const otherHash = getOtherParticipant(conv)}
-      {@const displayName = getDisplayName(otherHash)}
-      {@const avatarLetter = usernames[otherHash] ? usernames[otherHash].charAt(0).toUpperCase() : otherHash.charAt(0).toUpperCase()}
-      <button 
+      <div 
         class="conv-box"
         class:active={$activeConversation?.id === conv.id}
         on:click={() => openConversation(conv)}
         on:mouseenter={() => hoveredConv = conv.id}
         on:mouseleave={() => { hoveredConv = null; if (menuOpen !== conv.id) closeMenu(); }}
+        role="button"
+        tabindex="0"
+        on:keydown={(e) => e.key === 'Enter' && openConversation(conv)}
       >
-        <div class="conv-avatar">{avatarLetter}</div>
         <div class="conv-details">
           <div class="conv-top">
             <span class="conv-name">{displayName}</span>
@@ -284,8 +283,9 @@
           <div class="conv-actions">
             <button 
               class="menu-btn" 
-              on:click={(e) => toggleMenu(conv.id, e)}
+              on:click={(e) => { e.stopPropagation(); toggleMenu(conv.id, e); }}
               title="More options"
+              aria-label="More options"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="6,9 12,15 18,9"></polyline>
@@ -293,7 +293,7 @@
             </button>
             {#if menuOpen === conv.id}
               <div class="dropdown-menu">
-                <button class="dropdown-item" on:click={(e) => { e.stopPropagation(); closeConversation(); closeMenu(); }}>
+                <button class="dropdown-item" on:click={(e) => { e.stopPropagation(); closeConversation(); closeMenu(); }} aria-label="Close conversation">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="18" y1="6" x2="6" y2="18"></line>
                     <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -301,7 +301,7 @@
                   Close
                 </button>
                 {#if usernames[otherHash]}
-                  <button class="dropdown-item" on:click={(e) => openProfile(conv, e)}>
+                  <button class="dropdown-item" on:click={(e) => { e.stopPropagation(); openProfile(conv, e); }} aria-label="Open profile">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
                       <polyline points="15 3 21 3 21 9"></polyline>
@@ -310,7 +310,7 @@
                     Open Profile
                   </button>
                 {/if}
-                <button class="dropdown-item danger" on:click={(e) => blockUser(conv, e)} disabled={blocking}>
+                <button class="dropdown-item danger" on:click={(e) => { e.stopPropagation(); blockUser(conv, e); }} disabled={blocking} aria-label="Block user">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <circle cx="12" cy="12" r="10"></circle>
                     <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line>
@@ -321,7 +321,7 @@
             {/if}
           </div>
         {/if}
-      </button>
+      </div>
     {:else}
       <div class="no-conversations">
         <p>No messages yet</p>
@@ -351,6 +351,11 @@
     text-align: left;
     transition: background 0.2s;
     border-bottom: 1px solid var(--border-color);
+    outline: none;
+  }
+
+  .conv-box:focus {
+    background: var(--bg-hover);
   }
 
   .conv-box:last-child {
@@ -366,19 +371,6 @@
     border-left: 2px solid var(--accent-color);
   }
 
-  .conv-avatar {
-    width: 36px;
-    height: 36px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 14px;
-    color: var(--btn-text, #000);
-    flex-shrink: 0;
-  }
 
   .conv-details {
     flex: 1;

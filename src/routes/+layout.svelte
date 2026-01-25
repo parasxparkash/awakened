@@ -1,8 +1,8 @@
 <script>
   import { theme, messagesOpen, auth, isAuthenticated, currentUser, remainingPosts, POST_LIMIT, notificationsOpen, unreadCount, notificationStore, activeConversation } from '$lib/stores';
   import { supabase } from '$lib/supabase';
-  import { DEFAULT_COMMUNITIES, DEFAULT_TAGS, getTagColor, STORAGE_KEYS, BASE_VISITOR_COUNT } from '$lib/constants';
-  import { formatMemberCount } from '$lib/utils';
+  import { DEFAULT_BOARDS, DEFAULT_TAGS, getTagColor, STORAGE_KEYS, BASE_VISITOR_COUNT } from '$lib/constants';
+  import { formatMemberCount, formatTimeAgo } from '$lib/utils';
   import MessagesModal from '$components/MessagesModal.svelte';
   import NotificationPanel from '$components/NotificationPanel.svelte';
   import ChatView from '$components/ChatView.svelte';
@@ -21,21 +21,31 @@
   let leftSidebarOpen = false;
   let rightSidebarOpen = false;
 
+  // Collapsible sections state (Profile always expanded, others collapsed by default)
+  let messagesExpanded = false;
+  let notificationsExpanded = false;
+  let boardExpanded = false;
+
   // User subscriptions
   let userSubscriptions = new Set();
   let loadingSubscription = null; // Track which board is being toggled
 
-  $: communities = data.boards?.length > 0 ? data.boards : DEFAULT_COMMUNITIES;
+  // User's created board and updates
+  let userBoard = null;
+  let boardUpdates = [];
+  let loadingBoard = false;
+
+  $: boards = data.boards?.length > 0 ? data.boards : DEFAULT_BOARDS;
   $: tags = data.tags?.length > 0 ? data.tags : DEFAULT_TAGS;
 
-  // Community search in sidebar
-  let communitySearch = '';
-  $: filteredCommunities = communities.filter(b => 
-    b.slug.toLowerCase().includes(communitySearch.toLowerCase()) ||
-    (b.description && b.description.toLowerCase().includes(communitySearch.toLowerCase()))
+  // Board search in sidebar
+  let boardSearch = '';
+  $: filteredBoards = boards.filter(b => 
+    b.slug.toLowerCase().includes(boardSearch.toLowerCase()) ||
+    (b.description && b.description.toLowerCase().includes(boardSearch.toLowerCase()))
   );
-  $: displayedCommunities = filteredCommunities.slice(0, 10);
-  $: hasMoreCommunities = filteredCommunities.length > 10;
+  $: displayedBoards = filteredBoards.slice(0, 5);
+  $: hasMoreBoards = filteredBoards.length > 5;
 
   // Load user's subscriptions
   const loadSubscriptions = async () => {
@@ -87,13 +97,115 @@
       }
       // Trigger reactivity
       userSubscriptions = userSubscriptions;
-      communities = communities;
+      boards = boards;
     } catch (err) {
       console.error('Subscription error:', err);
     }
     
     loadingSubscription = null;
   };
+
+  // Load user's created board and updates
+  const loadUserBoard = async () => {
+    if (!$isAuthenticated || !$currentUser?.id) {
+      userBoard = null;
+      boardUpdates = [];
+      return;
+    }
+
+    loadingBoard = true;
+    try {
+      // Get board created by user
+      const { data: board } = await supabase
+        .from('boards')
+        .select('*')
+        .eq('creator_id', $currentUser.id)
+        .single();
+
+      if (board) {
+        userBoard = board;
+        await loadBoardUpdates(board.id);
+      } else {
+        userBoard = null;
+        boardUpdates = [];
+      }
+    } catch (err) {
+      // User hasn't created a board yet
+      userBoard = null;
+      boardUpdates = [];
+    } finally {
+      loadingBoard = false;
+    }
+  };
+
+  // Load board updates (recent threads, new members)
+  const loadBoardUpdates = async (boardId) => {
+    if (!boardId) return;
+
+    try {
+      // Get recent threads (last 5)
+      const { data: recentThreads } = await supabase
+        .from('threads')
+        .select('id, title, created_at')
+        .eq('board_id', boardId)
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+      // Get recent members (last 5) - simplified query
+      const { data: recentMembersData } = await supabase
+        .from('board_subscriptions')
+        .select('created_at, user_id')
+        .eq('board_id', boardId)
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+      // Get usernames for recent members
+      let recentMembers = [];
+      const userIds = (recentMembersData || []).map(m => m.user_id);
+      if (userIds.length > 0) {
+        const { data: users } = await supabase
+          .from('users')
+          .select('id, username')
+          .in('id', userIds);
+        
+        const userMap = new Map((users || []).map(u => [u.id, u.username]));
+        recentMembers = (recentMembersData || []).map(m => ({
+          created_at: m.created_at,
+          username: userMap.get(m.user_id) || 'user'
+        }));
+      }
+
+      boardUpdates = [
+        ...(recentThreads || []).map(t => ({
+          type: 'thread',
+          id: t.id,
+          title: t.title,
+          created_at: t.created_at,
+          text: `New thread: ${t.title}`
+        })),
+        ...(recentMembers || []).map(m => ({
+          type: 'member',
+          id: m.created_at,
+          username: m.username,
+          created_at: m.created_at,
+          text: `@${m.username} joined`
+        }))
+      ]
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      .slice(0, 5);
+    } catch (err) {
+      console.error('Error loading board updates:', err);
+      boardUpdates = [];
+    }
+  };
+
+  // Load board when user changes
+  $: if ($isAuthenticated && $currentUser?.id) {
+    loadUserBoard();
+  } else {
+    userBoard = null;
+    boardUpdates = [];
+  }
 
   const handleLogout = async () => {
     await auth.logout();
@@ -105,7 +217,8 @@
   const toggleLeftSidebar = () => { leftSidebarOpen = !leftSidebarOpen; rightSidebarOpen = false; };
   const toggleRightSidebar = () => { rightSidebarOpen = !rightSidebarOpen; leftSidebarOpen = false; };
   const closeSidebars = () => { leftSidebarOpen = false; rightSidebarOpen = false; mobileMenuOpen = false; };
-  const toggleNotifications = () => notificationsOpen.update(v => !v);
+  const toggleNotifications = () => notificationsExpanded = !notificationsExpanded;
+  const toggleBoard = () => boardExpanded = !boardExpanded;
 
   // Get or create persistent presence ID (survives page reloads)
   const getPresenceId = () => {
@@ -222,40 +335,43 @@
       </nav>
       <div class="header-right">
         <a href="/" class="nav-link">Home</a>
-        <a href="/boards" class="nav-link">Communities</a>
+        <a href="/boards" class="nav-link">Boards</a>
         {#if $isAuthenticated}
           <span class="user-badge">@{$currentUser?.username}</span>
         {/if}
-        <div class="notification-wrapper">
-          <button class="notification-btn" on:click={toggleNotifications} title="Notifications">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        <button class="theme-toggle" on:click={() => theme.toggle()} title="Toggle theme">
+          {#if $theme === 'dark'}
+            <!-- Moon icon for dark theme -->
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
             </svg>
-            {#if $unreadCount > 0}
-              <span class="notification-badge">{$unreadCount > 99 ? '99+' : $unreadCount}</span>
-            {/if}
-          </button>
-          <!-- Inline Notification Dropdown -->
-          {#if $notificationsOpen}
-            <NotificationPanel />
+          {:else}
+            <!-- Sun icon for light theme -->
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
           {/if}
-        </div>
+        </button>
         {#if $isAuthenticated}
           <button class="logout-btn" on:click={handleLogout}>Logout</button>
         {:else}
           <a href="/auth/login" class="auth-link">Sign In</a>
         {/if}
-        <button class="theme-toggle" on:click={() => theme.toggle()} title="Toggle theme">
-          {$theme === 'dark' ? '◐' : '◑'}
-        </button>
       </div>
     </div>
   </header>
 
   <!-- Main Layout -->
   <div class="layout">
-    <!-- Left Sidebar: Trending & Communities -->
+    <!-- Left Sidebar: Trending & Boards -->
     <aside class="sidebar left" class:open={leftSidebarOpen}>
       <div class="sidebar-header mobile-only">
         <h2>Menu</h2>
@@ -275,8 +391,8 @@
       
       <div class="sidebar-section">
         <div class="section-header">
-          <h3 class="section-title">Communities</h3>
-          <div class="community-search">
+          <h3 class="section-title">Boards</h3>
+          <div class="board-search">
             <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"></circle>
               <path d="m21 21-4.35-4.35"></path>
@@ -284,23 +400,23 @@
             <input 
               type="text" 
               placeholder="Search..." 
-              bind:value={communitySearch}
+              bind:value={boardSearch}
               class="search-input"
             />
           </div>
         </div>
         <ul class="list">
-          {#each displayedCommunities as b}
+          {#each displayedBoards as b}
             <li class="list-item">
-              <div class="community-row">
-                <a href={`/b/${b.slug}`} class="community-link" on:click={closeSidebars}>/{b.slug}/</a>
+              <div class="board-row">
+                <a href={`/b/${b.slug}`} class="board-link" on:click={closeSidebars}>/{b.slug}/</a>
                 <button 
                   class="join-btn" 
                   class:joined={isSubscribed(b.id)}
                   class:loading={loadingSubscription === b.id}
                   on:click={(e) => toggleSubscription(b, e)}
                   disabled={loadingSubscription === b.id}
-                  title={isSubscribed(b.id) ? 'Leave community' : 'Join community'}
+                  title={isSubscribed(b.id) ? 'Leave board' : 'Join board'}
                 >
                   {#if loadingSubscription === b.id}
                     ...
@@ -311,23 +427,32 @@
                   {/if}
                 </button>
               </div>
-              <div class="community-meta">
-                <span class="community-desc">{b.description}</span>
+              <div class="board-meta">
+                <span class="board-desc">{b.description}</span>
                 <span class="member-count">{formatMemberCount(b.member_count)} members</span>
               </div>
             </li>
           {:else}
             <li class="list-item empty-search">
-              <span>No communities found</span>
+              <span>No boards found</span>
             </li>
           {/each}
         </ul>
-        {#if hasMoreCommunities || communities.length > 10}
+        {#if hasMoreBoards || boards.length > 5}
           <a href="/boards" class="more-btn" on:click={closeSidebars}>
-            <span>View All Communities</span>
+            <span>View All Boards</span>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="m9 18 6-6-6-6"></path>
             </svg>
+          </a>
+        {/if}
+        {#if $isAuthenticated}
+          <a href="/boards/create" class="create-board-btn" on:click={closeSidebars}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span>Create Board</span>
           </a>
         {/if}
       </div>
@@ -342,41 +467,141 @@
       {/if}
     </main>
 
-    <!-- Right Sidebar: Profile & Messages -->
+    <!-- Right Sidebar: Profile, Messages, Boards & Notifications -->
     <aside class="sidebar right" class:open={rightSidebarOpen}>
       <div class="sidebar-header mobile-only">
-        <h2>Profile</h2>
+        <h2>Menu</h2>
         <button class="close-sidebar-btn" on:click={closeSidebars} aria-label="Close menu">×</button>
       </div>
+      
+      <!-- Profile Section (Always visible, not collapsible) -->
       <div class="sidebar-section">
-        <h3 class="section-title desktop-only">Profile</h3>
-        {#if $isAuthenticated && $currentUser}
-          <a href="/profile" class="profile-card-link" on:click={closeSidebars}>
-            <div class="profile-card">
-              <div class="avatar">{$currentUser.username.charAt(0).toUpperCase()}</div>
-              <div class="profile-info">
-                <span class="profile-name">@{$currentUser.username}</span>
-                {#if $currentUser.is_moderator}
-                  <span class="mod-tag">Moderator</span>
-                {/if}
+        <h3 class="section-title">Profile</h3>
+        <div class="section-content">
+          {#if $isAuthenticated && $currentUser}
+            <a href="/profile" class="profile-card-link" on:click={closeSidebars}>
+              <div class="profile-card">
+                <div class="profile-info">
+                  <span class="profile-name">@{$currentUser.username}</span>
+                  {#if $currentUser.is_moderator}
+                    <span class="mod-tag">Moderator</span>
+                  {/if}
+                </div>
               </div>
+            </a>
+            <div class="post-limit-display">
+              <span class="limit-label">Daily Post Limit</span>
+              <span class="limit-count">{$currentUser.post_count} / {POST_LIMIT}</span>
             </div>
-          </a>
-          <div class="post-limit-display">
-            <span class="limit-label">Daily Post Limit</span>
-            <span class="limit-count">{$currentUser.post_count} / {POST_LIMIT}</span>
-          </div>
-        {:else}
-          <div class="auth-prompt">
-            <p>Sign in to post and participate in the community</p>
-            <a href="/auth/login" class="auth-btn" on:click={closeSidebars}>Sign In / Sign Up</a>
+          {:else}
+            <div class="auth-prompt">
+              <p>Sign in to post and participate in the board</p>
+              <a href="/auth/login" class="auth-btn" on:click={closeSidebars}>Sign In / Sign Up</a>
+            </div>
+          {/if}
+        </div>
+      </div>
+      
+      <!-- Messages Section -->
+      <div class="sidebar-section collapsible-section messages-section">
+        <button class="section-header-btn" on:click={() => messagesExpanded = !messagesExpanded}>
+          <h3 class="section-title">Messages</h3>
+          <svg class="collapse-icon" class:expanded={messagesExpanded} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        {#if messagesExpanded}
+          <div class="section-content">
+            {#if $isAuthenticated}
+              <MessagesModal inline={true} />
+            {:else}
+              <div class="auth-prompt">
+                <p>Sign in to send and receive messages</p>
+                <a href="/auth/login" class="auth-btn" on:click={closeSidebars}>Sign In / Sign Up</a>
+              </div>
+            {/if}
           </div>
         {/if}
       </div>
       
-      <div class="sidebar-section messages-section">
-        <h3 class="section-title">Messages</h3>
-        <MessagesModal inline={true} />
+      <!-- Notifications Section (shown for all users) -->
+      <div class="sidebar-section collapsible-section">
+        <button class="section-header-btn" on:click={() => notificationsExpanded = !notificationsExpanded}>
+          <h3 class="section-title">
+            Notifications
+            {#if $isAuthenticated && $unreadCount > 0}
+              <span class="notification-count-badge">{$unreadCount > 99 ? '99+' : $unreadCount}</span>
+            {/if}
+          </h3>
+          <svg class="collapse-icon" class:expanded={notificationsExpanded} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        {#if notificationsExpanded}
+          <div class="section-content">
+            {#if $isAuthenticated}
+              <NotificationPanel inline={true} />
+            {:else}
+              <div class="auth-prompt">
+                <p>Sign in to receive notifications</p>
+                <a href="/auth/login" class="auth-btn" on:click={closeSidebars}>Sign In / Sign Up</a>
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      
+      <!-- Board Section (shown for all users, but only shows content if user has created a board) -->
+      <div class="sidebar-section collapsible-section board-section">
+        <button class="section-header-btn" on:click={() => boardExpanded = !boardExpanded}>
+          <h3 class="section-title">My Board</h3>
+          <svg class="collapse-icon" class:expanded={boardExpanded} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        {#if boardExpanded}
+          <div class="section-content">
+            {#if $isAuthenticated && $currentUser && userBoard}
+              <div class="board-info">
+                <a href={`/b/${userBoard.slug}`} class="board-link" on:click={closeSidebars}>
+                  <span class="board-name">/{userBoard.slug}/</span>
+                  <span class="board-meta-text">{formatMemberCount(userBoard.member_count)} members</span>
+                </a>
+              </div>
+              {#if boardUpdates.length > 0}
+                <div class="board-updates">
+                  <h4 class="updates-title">Recent Activity</h4>
+                  <ul class="updates-list">
+                    {#each boardUpdates as update}
+                      <li class="update-item">
+                        {#if update.type === 'thread'}
+                          <a href={`/t/${update.id}`} class="update-link" on:click={closeSidebars}>
+                            <span class="update-text">{update.text}</span>
+                            <span class="update-time">{formatTimeAgo(update.created_at)}</span>
+                          </a>
+                        {:else}
+                          <div class="update-link">
+                            <span class="update-text">{update.text}</span>
+                            <span class="update-time">{formatTimeAgo(update.created_at)}</span>
+                          </div>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              {:else if !loadingBoard}
+                <div class="no-updates">
+                  <span class="no-updates-text">No recent activity</span>
+                </div>
+              {/if}
+            {:else}
+              <div class="auth-prompt">
+                <p>Sign in to create and manage your board</p>
+                <a href="/auth/login" class="auth-btn" on:click={closeSidebars}>Sign In / Sign Up</a>
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
     </aside>
   </div>
@@ -390,7 +615,7 @@
       <span class="footer-divider">·</span>
       <a href="/">Home</a>
       <span class="footer-divider">·</span>
-      <a href="/boards">Communities</a>
+      <a href="/boards">Boards</a>
       <span class="footer-divider">·</span>
       <a href="/auth/login">Login</a>
       <span class="footer-divider">·</span>
@@ -504,11 +729,16 @@
     height: 32px;
     border-radius: 50%;
     cursor: pointer;
-    font-size: 14px;
     display: flex;
     align-items: center;
     justify-content: center;
     transition: background 0.2s, border-color 0.2s;
+    padding: 0;
+  }
+
+  .theme-toggle svg {
+    width: 18px;
+    height: 18px;
   }
 
   .theme-toggle:hover {
@@ -576,47 +806,6 @@
     font-weight: 600;
   }
 
-  /* Notification Wrapper & Button */
-  .notification-wrapper {
-    position: relative;
-  }
-
-  .notification-btn {
-    position: relative;
-    background: none;
-    border: none;
-    padding: 6px;
-    cursor: pointer;
-    color: var(--text-secondary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: color 0.2s;
-    border-radius: 50%;
-  }
-
-  .notification-btn:hover {
-    color: var(--text-primary);
-    background: var(--bg-hover);
-  }
-
-  .notification-badge {
-    position: absolute;
-    top: 0;
-    right: 0;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    background: #ef4444;
-    color: #fff;
-    font-size: 10px;
-    font-weight: 700;
-    border-radius: 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
   /* Messages Section in Sidebar */
   .messages-section {
     flex: 1;
@@ -627,6 +816,104 @@
   .messages-section :global(.messages-list-sidebar) {
     flex: 1;
     overflow-y: auto;
+  }
+
+  /* Board Section in Sidebar */
+  .board-section {
+    border-top: 1px solid var(--border-color);
+    padding-top: 16px;
+  }
+
+  .board-info {
+    margin-bottom: 12px;
+  }
+
+  .board-link {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-decoration: none;
+    padding: 8px 0;
+    transition: opacity 0.2s;
+  }
+
+  .board-link:hover {
+    opacity: 0.8;
+    text-decoration: none;
+  }
+
+  .board-name {
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--text-primary);
+  }
+
+  .board-meta-text {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .board-updates {
+    margin-top: 12px;
+  }
+
+  .updates-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin: 0 0 8px 0;
+  }
+
+  .updates-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .update-item {
+    font-size: 12px;
+  }
+
+  .update-link {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-decoration: none;
+    padding: 6px 0;
+    transition: opacity 0.2s;
+  }
+
+  .update-link:hover {
+    opacity: 0.8;
+    text-decoration: none;
+  }
+
+  .update-text {
+    color: var(--text-primary);
+    font-size: 12px;
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .update-time {
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+
+  .no-updates {
+    padding: 8px 0;
+  }
+
+  .no-updates-text {
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   /* Layout */
@@ -676,6 +963,59 @@
     color: var(--text-primary);
   }
 
+  /* Collapsible Sections */
+  .collapsible-section {
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .section-header-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    margin-bottom: 14px;
+  }
+
+  .section-header-btn:hover .section-title {
+    color: var(--accent-color);
+  }
+
+  .section-header-btn .section-title {
+    margin-bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .collapse-icon {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    transition: transform 0.2s;
+  }
+
+  .collapse-icon.expanded {
+    transform: rotate(180deg);
+  }
+
+  .section-content {
+    padding-bottom: 16px;
+  }
+
+  .notification-count-badge {
+    background: var(--accent-color);
+    color: var(--bg-primary);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 10px;
+    min-width: 18px;
+    text-align: center;
+  }
+
   .section-header {
     display: flex;
     align-items: center;
@@ -688,17 +1028,19 @@
     margin-bottom: 0;
   }
 
-  .community-search {
+  .board-search {
     position: relative;
-    display: flex;
-    align-items: center;
+    flex-shrink: 0;
   }
 
-  .search-icon {
+  .board-search .search-icon {
     position: absolute;
     left: 8px;
+    top: 50%;
+    transform: translateY(-50%);
     color: var(--text-secondary);
     pointer-events: none;
+    z-index: 1;
   }
 
   .search-input {
@@ -753,7 +1095,37 @@
     text-decoration: none;
   }
 
-  /* Communities List */
+  .create-board-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    padding: 10px;
+    margin-top: 12px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--accent-color);
+    background: transparent;
+    border: 1px dashed var(--border-color);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-decoration: none;
+  }
+
+  .create-board-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--accent-color);
+    background: var(--bg-hover);
+    text-decoration: none;
+  }
+
+  .create-board-btn svg {
+    flex-shrink: 0;
+  }
+
+  /* Boards List */
   .list {
     list-style: none;
   }
@@ -767,7 +1139,7 @@
     border-bottom: none;
   }
 
-  .community-row {
+  .board-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -775,13 +1147,13 @@
     margin-bottom: 4px;
   }
 
-  .community-link {
+  .board-link {
     font-weight: 600;
     font-size: 15px;
     color: var(--text-primary);
   }
 
-  .community-link:hover {
+  .board-link:hover {
     color: var(--accent-color);
     text-decoration: none;
   }
@@ -824,13 +1196,13 @@
     cursor: wait;
   }
 
-  .community-meta {
+  .board-meta {
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
 
-  .community-desc {
+  .board-desc {
     font-size: 12px;
     color: var(--text-secondary);
   }
@@ -849,7 +1221,7 @@
   }
 
   .trending-tag {
-    background: color-mix(in srgb, var(--tag-bg) 12%, transparent);
+    background: color-mix(in srgb, var(--tag-bg) 30%, transparent);
     color: var(--text-primary);
     font-size: 14px;
     font-weight: 600;
@@ -859,9 +1231,18 @@
   }
 
   .trending-tag:hover {
-    background: color-mix(in srgb, var(--tag-bg) 20%, transparent);
+    background: color-mix(in srgb, var(--tag-bg) 40%, transparent);
     text-decoration: none;
     transform: translateY(-1px);
+  }
+
+  /* Dark theme: increase opacity for better visibility */
+  .app.dark .trending-tag {
+    background: color-mix(in srgb, var(--tag-bg) 35%, transparent);
+  }
+
+  .app.dark .trending-tag:hover {
+    background: color-mix(in srgb, var(--tag-bg) 55%, transparent);
   }
 
   /* Profile Card */
@@ -881,7 +1262,6 @@
   .profile-card {
     display: flex;
     align-items: center;
-    gap: 12px;
     padding: 12px;
     margin: -12px;
     margin-bottom: 12px;
@@ -890,18 +1270,6 @@
     cursor: pointer;
   }
 
-  .avatar {
-    width: 44px;
-    height: 44px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 16px;
-    color: var(--btn-text, #000);
-  }
 
   .profile-info {
     display: flex;
@@ -1033,53 +1401,6 @@
     }
   }
 
-  /* Mobile Menu Button */
-  .mobile-menu-btn {
-    display: none;
-    flex-direction: column;
-    justify-content: center;
-    gap: 4px;
-    background: none;
-    border: none;
-    padding: 8px;
-    cursor: pointer;
-  }
-
-  .hamburger-line {
-    width: 20px;
-    height: 2px;
-    background: var(--text-primary);
-    border-radius: 1px;
-    transition: transform 0.2s, opacity 0.2s;
-  }
-
-  /* Mobile Profile Button */
-  .mobile-profile-btn {
-    display: none;
-    background: var(--accent-color);
-    border: none;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    cursor: pointer;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .profile-icon {
-    font-weight: 600;
-    font-size: 14px;
-    color: #fff;
-  }
-
-  /* Mobile Overlay */
-  .mobile-overlay {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    z-index: 90;
-  }
 
   /* Sidebar Header for Mobile */
   .sidebar-header {
@@ -1143,14 +1464,6 @@
       overflow-y: auto;
     }
 
-    .mobile-profile-btn {
-      display: flex;
-    }
-
-    .mobile-overlay {
-      display: block;
-    }
-
     .sidebar-header.mobile-only {
       display: flex;
     }
@@ -1202,18 +1515,6 @@
       border-left: 1px solid var(--border-color);
     }
 
-    /* Show mobile menu button */
-    .mobile-menu-btn {
-      display: flex;
-    }
-
-    .mobile-profile-btn {
-      display: flex;
-    }
-
-    .mobile-overlay {
-      display: block;
-    }
 
     .sidebar-header.mobile-only {
       display: flex;
@@ -1245,30 +1546,6 @@
       display: none;
     }
 
-    .nav .notification-btn {
-      display: flex;
-    }
-
-    .nav.open {
-      display: flex;
-      flex-direction: column;
-      position: absolute;
-      top: 100%;
-      left: 0;
-      right: 0;
-      background: var(--bg-primary);
-      border-bottom: 1px solid var(--border-color);
-      padding: 16px;
-      gap: 16px;
-    }
-
-    .nav.open a {
-      display: block;
-    }
-
-    .header-actions {
-      gap: 12px;
-    }
 
     .header-right {
       gap: 8px;
@@ -1295,7 +1572,11 @@
     .theme-toggle {
       width: 28px;
       height: 28px;
-      font-size: 12px;
+    }
+
+    .theme-toggle svg {
+      width: 16px;
+      height: 16px;
     }
 
     /* Main content full width */

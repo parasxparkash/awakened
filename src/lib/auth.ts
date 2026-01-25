@@ -115,7 +115,8 @@ export function validateUsername(username: string): { isValid: boolean; error?: 
 // Helper to generate anon hash
 async function generateAnonHash(input: string): Promise<string> {
   const encoder = new TextEncoder();
-  const data = encoder.encode(input + Date.now().toString());
+  // Only use input (user ID) to ensure deterministic hash per user
+  const data = encoder.encode(input);
   const hash = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(hash), byte => 
     byte.toString(16).padStart(2, '0')

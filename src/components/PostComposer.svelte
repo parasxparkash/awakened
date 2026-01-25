@@ -3,6 +3,7 @@
   import { supabase } from '$lib/supabase';
   import { auth, isAuthenticated, currentUser, canPost, remainingPosts, POST_LIMIT, MAX_CONTENT_LENGTH } from '$lib/stores';
   import { generateSecureTripcode } from '$lib/crypto';
+  import { sanitizeText } from '$lib/sanitize';
 
   export let threadId;
   export let isSensitive = false;
@@ -31,15 +32,9 @@
       return;
     }
     
-    // Check if banned
+    // Check if banned (client-side check for UX, server will also check)
     if ($currentUser.is_banned) {
       error = 'Your account has been banned';
-      return;
-    }
-    
-    // Check post limit
-    if (!$canPost) {
-      error = `Daily post limit reached (${POST_LIMIT} posts). Try again tomorrow.`;
       return;
     }
 
@@ -49,35 +44,61 @@
       return;
     }
     
+    // Sanitize content before submitting
+    const sanitizedContent = sanitizeText(text.trim());
+    if (sanitizedContent.length === 0) {
+      error = 'Content cannot be empty after sanitization';
+      return;
+    }
+    
     submitting = true;
     error = '';
 
     try {
       const tripcode = trip ? await generateSecureTripcode(trip) : null;
       
-      const postData = {
-        thread_id: threadId,
-        content: text,
-        anon_hash: $currentUser.anon_hash,
-        tripcode: tripcode,
-        user_id: $currentUser.id,
-        parent_post_id: parentPostId,
-        depth: parentPostId ? parentDepth + 1 : 0
-      };
-
+      // Use server-side function with rate limiting for non-sensitive posts
       if (isSensitive) {
+        // For sensitive posts, still use pending_posts table
+        const postData = {
+          thread_id: threadId,
+          content: sanitizedContent,
+          anon_hash: $currentUser.anon_hash,
+          tripcode: tripcode,
+          user_id: $currentUser.id,
+          parent_post_id: parentPostId,
+          depth: parentPostId ? parentDepth + 1 : 0
+        };
+        
         const { error: insertError } = await supabase.from('pending_posts').insert(postData);
         if (insertError) throw insertError;
       } else {
-        const { data: newPost, error: insertError } = await supabase
-          .from('posts')
-          .insert(postData)
-          .select()
-          .single();
-        if (insertError) throw insertError;
+        // Use server-side function with rate limiting and validation
+        const { data: newPost, error: insertError } = await supabase.rpc('create_post_with_limit', {
+          p_thread_id: threadId,
+          p_content: sanitizedContent,
+          p_parent_post_id: parentPostId || null,
+          p_tripcode: tripcode,
+          p_daily_limit: POST_LIMIT
+        });
+
+        if (insertError) {
+          // Handle specific error messages from server
+          if (insertError.message.includes('limit exceeded') || 
+              insertError.message.includes('banned') ||
+              insertError.message.includes('Daily post limit')) {
+            error = insertError.message;
+          } else if (insertError.message.includes('Content exceeds')) {
+            error = insertError.message;
+          } else if (insertError.message.includes('empty')) {
+            error = 'Content cannot be empty';
+          } else {
+            error = 'Failed to post. Please try again.';
+          }
+          throw insertError;
+        }
         
         // Dispatch event for parent component to handle new reply
-        // Include the username from currentUser for immediate display
         if (parentPostId && newPost) {
           dispatch('reply', { 
             post: { 
@@ -85,15 +106,11 @@
               username: $currentUser.username 
             } 
           });
+        } else if (newPost) {
+          dispatch('post', { post: newPost });
         }
       }
 
-      // Update user's post count
-      await supabase
-        .from('users')
-        .update({ post_count: $currentUser.post_count + 1 })
-        .eq('id', $currentUser.id);
-      
       // Refresh auth to get updated post count
       await auth.refresh();
 
@@ -105,7 +122,10 @@
         dispatch('cancel');
       }
     } catch (err) {
-      error = 'Failed to post. Please try again.';
+      // Error message already set above if it's a known error
+      if (!error) {
+        error = 'Failed to post. Please try again.';
+      }
       console.error('Post error:', err);
     } finally {
       submitting = false;
@@ -125,9 +145,6 @@
     </div>
   {:else}
     <div class="composer">
-      {#if !compact}
-        <div class="composer-avatar">{$currentUser?.username?.charAt(0).toUpperCase() || 'A'}</div>
-      {/if}
       <div class="composer-form">
         {#if replyingToAuthor}
           <div class="reply-context">
@@ -295,19 +312,6 @@
     color: var(--text-primary);
   }
 
-  .composer-avatar {
-    width: 40px;
-    height: 40px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 16px;
-    flex-shrink: 0;
-    color: var(--btn-text, #000);
-  }
 
   .composer-form {
     flex: 1;

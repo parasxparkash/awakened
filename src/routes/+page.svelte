@@ -6,12 +6,13 @@
   import { isAuthenticated, currentUser, activeConversation, canPost, remainingPosts, POST_LIMIT, MAX_CONTENT_LENGTH } from '$lib/stores';
   import { formatTimeDetailed } from '$lib/utils';
   import { POSTS_PER_PAGE } from '$lib/constants';
+  import { sanitizeText, sanitizeSearchQuery } from '$lib/sanitize';
   import MessagesTab from '$components/MessagesTab.svelte';
   
   // Get boards from layout data
   $: boards = $page.data?.boards || [];
   
-  // User's joined communities for the composer
+  // User's joined boards for the composer
   let joinedBoards = [];
   
   let feed = [];
@@ -33,7 +34,7 @@
   $: isContentTooLong = postContent.length > MAX_CONTENT_LENGTH;
   $: selectedBoard = joinedBoards.find(b => b.id === selectedBoardId);
   
-  // Load user's joined communities
+  // Load user's joined boards
   const loadJoinedBoards = async () => {
     if (!$currentUser?.id) {
       joinedBoards = [];
@@ -58,7 +59,8 @@
   }
   
   // Main tabs: 'latest', 'popular', 'posts', 'messages'
-  let activeTab = 'latest';
+  // Default to 'popular' for unauthenticated users, 'latest' for authenticated
+  let activeTab = 'popular'; // Default to popular, will be set correctly in onMount
   
   // Filters for each tab
   let latestFilter = 'all'; // 'all', 'today', 'week'
@@ -81,7 +83,7 @@
     const offset = (page - 1) * POSTS_PER_PAGE;
     
     if (activeTab === 'latest') {
-      // Latest: posts from joined communities
+      // Latest: posts from joined boards
       if ($isAuthenticated && $currentUser?.id) {
         const { data, error } = await supabase.rpc('get_user_feed_with_meta', { 
           uid: $currentUser.id,
@@ -121,7 +123,7 @@
         hasSubscriptions = true;
       }
     } else if (activeTab === 'popular') {
-      // Popular: global feed from all communities (single RPC call)
+      // Popular: global feed from all boards (single RPC call)
       const timeWindow = popularFilter === 'today' ? 1 : 
                         popularFilter === 'week' ? 7 : 
                         popularFilter === 'month' ? 30 : 365;
@@ -235,6 +237,9 @@
   
   onMount(() => {
     initialized = true;
+    // Set default tab based on auth status
+    // Default to 'popular' for unauthenticated, 'latest' for authenticated
+    activeTab = $isAuthenticated ? 'latest' : 'popular';
     loadFeed();
   });
 
@@ -242,6 +247,12 @@
   let prevAuth = $isAuthenticated;
   $: if (initialized && $isAuthenticated !== prevAuth) {
     prevAuth = $isAuthenticated;
+    // Switch to appropriate default tab when auth status changes
+    if (!$isAuthenticated) {
+      activeTab = 'popular';
+    } else {
+      activeTab = 'latest';
+    }
     loadFeed();
   }
 
@@ -267,12 +278,38 @@
     }
   };
 
-  // Global search across all communities
+  // Global search across all boards with debouncing
+  let searchTimeout;
   const search = async () => {
-    if (!q.trim()) return;
+    if (!q.trim()) {
+      results = [];
+      searching = false;
+      return;
+    }
+    
     searching = true;
-    const { data } = await supabase.rpc('search_posts', { q });
-    results = data || [];
+    
+    // Clear previous timeout
+    if (searchTimeout) {
+      clearTimeout(searchTimeout);
+    }
+    
+    // Debounce search by 300ms
+    searchTimeout = setTimeout(async () => {
+      const sanitizedQuery = sanitizeSearchQuery(q.trim());
+      if (sanitizedQuery.length < 2) {
+        results = [];
+        searching = false;
+        return;
+      }
+      
+      const { data } = await supabase.rpc('search_posts', { 
+        q: sanitizedQuery,
+        lim: 50
+      });
+      results = data || [];
+      searching = false;
+    }, 300);
   };
 
   const clearSearch = () => {
@@ -292,7 +329,7 @@
       return;
     }
     if (!selectedBoardId) {
-      postError = 'Please select a community';
+      postError = 'Please select a board';
       return;
     }
     if (!$isAuthenticated || !$currentUser) {
@@ -416,13 +453,13 @@
             on:keydown={(e) => e.key === 'Enter' && search()}
           />
           {#if q}
-            <button class="search-action-btn" on:click={search}>
+            <button class="search-action-btn" on:click={search} aria-label="Search">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="20,6 9,17 4,12"></polyline>
               </svg>
             </button>
           {/if}
-          <button class="search-close-btn" on:click={toggleSearch}>
+          <button class="search-close-btn" on:click={toggleSearch} aria-label="Close search">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"></line>
               <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -430,15 +467,24 @@
           </button>
         </div>
       {:else}
-        <h1>Home</h1>
+        <h1>{$isAuthenticated ? 'Home' : 'Feed'}</h1>
         <div class="header-actions">
+          {#if !$isAuthenticated}
+            <!-- Filter dropdown inline for unauthenticated users -->
+            <select class="filter-select-inline" bind:value={popularFilter} on:change={() => loadFeed(1)}>
+              <option value="today">Today</option>
+              <option value="week">This Week</option>
+              <option value="month">This Month</option>
+              <option value="all">All Time</option>
+            </select>
+          {/if}
           <button class="icon-btn" on:click={toggleSearch} title="Search">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
           </button>
-          <button class="icon-btn post-icon-btn" on:click={toggleComposer} title="New Post" class:active={composerExpanded}>
+          <button class="icon-btn post-icon-btn" on:click={toggleComposer} title="New Post" aria-label="New Post" class:active={composerExpanded}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -528,7 +574,6 @@
         </div>
       {:else}
         <div class="composer">
-          <div class="composer-avatar">{$currentUser?.username?.charAt(0).toUpperCase() || 'A'}</div>
           <div class="composer-input">
             {#if postError}
               <div class="composer-error">{postError}</div>
@@ -562,20 +607,20 @@
                 </span>
               </div>
               <div class="composer-actions">
-                <!-- Community Selector inline with buttons - only joined communities -->
+                <!-- Board Selector inline with buttons - only joined boards -->
                 {#if joinedBoards.length > 0}
                   <select 
                     bind:value={selectedBoardId} 
-                    class="community-select-inline"
+                    class="board-select-inline"
                     disabled={submittingPost}
                   >
-                    <option value="">Select community...</option>
+                    <option value="">Select board...</option>
                     {#each joinedBoards as board}
                       <option value={board.id}>/{board.slug}/</option>
                     {/each}
                   </select>
                 {:else}
-                  <span class="no-communities-hint">Join a community first</span>
+                  <span class="no-boards-hint">Join a board first</span>
                 {/if}
                 <button class="cancel-btn" on:click={toggleComposer} disabled={submittingPost}>Cancel</button>
                 <button 
@@ -600,11 +645,11 @@
   {:else if activeTab !== 'messages' || !$isAuthenticated}
     {#if searching}
       <div class="results-section">
-        <h2 class="results-title">Search Results <span class="results-hint">(all communities)</span></h2>
+        <h2 class="results-title">Search Results <span class="results-hint">(all boards)</span></h2>
         {#if results.length > 0}
           {#each results as r}
             <div class="search-result">
-              <div class="post-content">{r.content}</div>
+              <div class="post-content">{sanitizeText(r.content)}</div>
               <a href={`/t/${r.thread_id}`} class="post-link">View thread</a>
             </div>
           {/each}
@@ -622,16 +667,15 @@
     {:else if !hasSubscriptions && $isAuthenticated && activeTab === 'latest'}
       <!-- User is logged in but has no subscriptions (only for Latest tab) -->
       <div class="empty-feed">
-        <p>Join communities to see posts</p>
-        <span>Your Latest feed shows posts from communities you've joined</span>
-        <a href="/boards" class="discover-btn">Discover Communities</a>
+        <p>Join boards to see posts</p>
+        <span>Your Latest feed shows posts from boards you've joined</span>
+        <a href="/boards" class="discover-btn">Discover Boards</a>
       </div>
     {:else}
     <!-- Feed -->
     <div class="feed">
       {#each feed as p}
         <article class="post">
-          <div class="post-avatar">{(p.board || 'A').charAt(0).toUpperCase()}</div>
           <div class="post-body">
             <div class="post-header">
               <a href={`/b/${p.board}`} class="post-board">/{p.board}/</a>
@@ -652,12 +696,12 @@
             </div>
             <div class="post-content">
               {#if needsTruncation(p.content) && !expandedPosts.has(p.id)}
-                {getTruncatedContent(p.content)}...
+                {sanitizeText(getTruncatedContent(p.content))}...
                 <button class="show-more-btn" on:click|stopPropagation={() => toggleExpand(p.id)}>
                   Show more
                 </button>
               {:else}
-                {p.content}
+                {sanitizeText(p.content)}
                 {#if needsTruncation(p.content) && expandedPosts.has(p.id)}
                   <button class="show-more-btn" on:click|stopPropagation={() => toggleExpand(p.id)}>
                     Show less
@@ -686,9 +730,9 @@
             <span>Check back soon for trending discussions</span>
           {:else if activeTab === 'latest'}
             <p>No posts yet</p>
-            <span>{$isAuthenticated ? 'Your joined communities have no posts yet' : 'Check back soon for new posts'}</span>
+            <span>{$isAuthenticated ? 'Your joined boards have no posts yet' : 'Check back soon for new posts'}</span>
             {#if $isAuthenticated}
-              <a href="/boards" class="discover-btn">Browse Communities</a>
+              <a href="/boards" class="discover-btn">Browse Boards</a>
             {/if}
           {:else}
             <p>No posts yet</p>
@@ -773,6 +817,30 @@
     gap: 8px;
   }
 
+  .filter-select-inline {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 6px 28px 6px 10px;
+    font-size: 13px;
+    color: var(--text-primary);
+    cursor: pointer;
+    outline: none;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpolyline points='6,9 12,15 18,9'%3E%3C/polyline%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    transition: border-color 0.2s;
+  }
+
+  .filter-select-inline:hover {
+    border-color: var(--text-secondary);
+  }
+
+  .filter-select-inline:focus {
+    border-color: var(--text-primary);
+  }
+
   /* Main Tabs Row with inline filters */
   .main-tabs-row {
     display: flex;
@@ -851,49 +919,6 @@
     border-color: var(--text-primary);
   }
 
-  /* Legacy filter tabs - kept for backwards compatibility */
-  .filter-tabs {
-    display: flex;
-    gap: 0;
-    margin-top: 0;
-    border-bottom: 1px solid var(--border-color);
-    margin-left: -20px;
-    margin-right: -20px;
-    margin-bottom: -16px;
-    padding: 0 20px;
-    background: var(--bg-secondary);
-  }
-
-  .filter-tab {
-    background: transparent;
-    border: none;
-    padding: 10px 16px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--text-secondary);
-    cursor: pointer;
-    position: relative;
-    transition: color 0.2s;
-  }
-
-  .filter-tab:hover {
-    color: var(--text-primary);
-  }
-
-  .filter-tab.active {
-    color: var(--text-primary);
-    font-weight: 600;
-  }
-
-  .filter-tab.active::after {
-    content: '';
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: var(--text-primary);
-  }
 
   .icon-btn {
     background: transparent;
@@ -1018,7 +1043,7 @@
     cursor: not-allowed;
   }
 
-  .community-select-inline {
+  .board-select-inline {
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
     border-radius: 0;
@@ -1030,16 +1055,16 @@
     margin-right: 8px;
   }
 
-  .community-select-inline:focus {
+  .board-select-inline:focus {
     border-color: var(--text-primary);
   }
 
-  .community-select-inline:disabled {
+  .board-select-inline:disabled {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  .no-communities-hint {
+  .no-boards-hint {
     color: var(--text-secondary);
     font-size: 13px;
     margin-right: 8px;
@@ -1164,19 +1189,6 @@
     border-bottom: 1px solid var(--border-color);
   }
 
-  .composer-avatar {
-    width: 36px;
-    height: 36px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 14px;
-    flex-shrink: 0;
-    color: var(--btn-text, #000);
-  }
 
   .composer-input {
     flex: 1;
@@ -1240,20 +1252,6 @@
     background: var(--bg-hover);
   }
 
-  .post-avatar {
-    width: 36px;
-    height: 36px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 14px;
-    flex-shrink: 0;
-    color: var(--btn-text, #000);
-    text-transform: uppercase;
-  }
 
   .post-body {
     flex: 1;
@@ -1395,11 +1393,6 @@
     color: var(--text-secondary);
   }
 
-  .empty-icon {
-    font-size: 48px;
-    margin-bottom: 16px;
-    opacity: 0.7;
-  }
 
   .empty-feed p {
     font-size: 18px;
@@ -1510,6 +1503,11 @@
       gap: 4px;
     }
 
+    .filter-select-inline {
+      padding: 5px 24px 5px 8px;
+      font-size: 12px;
+    }
+
     .icon-btn {
       padding: 6px;
     }
@@ -1541,18 +1539,6 @@
       font-size: 12px;
     }
 
-    /* Legacy Filter Tabs */
-    .filter-tabs {
-      margin-left: -16px;
-      margin-right: -16px;
-      margin-bottom: -12px;
-      padding: 0 16px;
-    }
-
-    .filter-tab {
-      padding: 10px 16px;
-      font-size: 13px;
-    }
 
     /* Results */
     .results-section {
@@ -1569,11 +1555,6 @@
       gap: 10px;
     }
 
-    .composer-avatar {
-      width: 32px;
-      height: 32px;
-      font-size: 12px;
-    }
 
     .composer-input textarea {
       font-size: 16px;
@@ -1597,7 +1578,7 @@
       gap: 8px;
     }
 
-    .community-select-inline {
+    .board-select-inline {
       flex: 1;
       min-width: 120px;
       margin-right: 0;
@@ -1621,11 +1602,6 @@
       gap: 10px;
     }
 
-    .post-avatar {
-      width: 32px;
-      height: 32px;
-      font-size: 12px;
-    }
 
     .post-header {
       gap: 6px;
@@ -1705,6 +1681,11 @@
       gap: 2px;
     }
 
+    .filter-select-inline {
+      padding: 4px 22px 4px 6px;
+      font-size: 11px;
+    }
+
     .icon-btn {
       padding: 5px;
     }
@@ -1741,18 +1722,6 @@
       font-size: 11px;
     }
 
-    /* Legacy Filter Tabs */
-    .filter-tabs {
-      margin-left: -12px;
-      margin-right: -12px;
-      margin-bottom: -10px;
-      padding: 0 12px;
-    }
-
-    .filter-tab {
-      padding: 8px 12px;
-      font-size: 12px;
-    }
 
     .composer {
       padding: 10px 12px;

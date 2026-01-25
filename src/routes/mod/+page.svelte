@@ -3,6 +3,7 @@
   import { isAuthenticated, currentUser, isModerator } from '$lib/stores';
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
+  import { sanitizeText } from '$lib/sanitize';
 
   let threads = [];
   let pending = [];
@@ -277,13 +278,13 @@
               {#each reports as report}
                 <div class="card report-card">
                   <div class="card-header">
-                    <span class="report-reason">{report.reason}</span>
+                    <span class="report-reason">{sanitizeText(report.reason)}</span>
                     <span class="report-time">{formatTime(report.created_at)}</span>
                   </div>
                   
                   <div class="reported-content">
                     <span class="content-label">Reported post by Anon-{report.posts?.anon_hash || '???'}:</span>
-                    <p>{report.posts?.content || 'Post not found'}</p>
+                    <p>{sanitizeText(report.posts?.content || 'Post not found')}</p>
                   </div>
                   
                   <div class="card-actions">
@@ -380,7 +381,7 @@
                   </div>
                   <div class="ban-info">
                     <span class="ban-label">Reason:</span>
-                    <p>{user.ban_reason}</p>
+                    <p>{sanitizeText(user.ban_reason)}</p>
                     <span class="ban-date">Banned: {formatTime(user.banned_at)}</span>
                   </div>
                   <div class="card-actions">

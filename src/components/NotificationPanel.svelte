@@ -5,7 +5,7 @@
   import { supabase } from '$lib/supabase';
   import { formatTimeAgo } from '$lib/utils';
 
-  let channel = null;
+  export let inline = false;
 
   // Get icon for notification type
   const getIcon = (type) => {
@@ -35,7 +35,9 @@
       goto(`/b/${notification.board_slug}`);
     }
 
-    notificationsOpen.set(false);
+    if (!inline) {
+      notificationsOpen.set(false);
+    }
   };
 
   // Mark all as read
@@ -84,18 +86,26 @@
   });
 </script>
 
-<div class="notification-dropdown" on:click|stopPropagation>
-  <div class="panel-header">
-    <h3>Notifications</h3>
-    <div class="header-actions">
-      {#if $unreadCount > 0}
-        <button class="mark-read-btn" on:click={markAllRead}>Mark all read</button>
-      {/if}
-      <button class="close-btn" on:click={closePanel}>×</button>
+<div class="notification-panel" class:inline={inline} on:click|stopPropagation role="dialog" aria-label="Notifications panel">
+  {#if !inline}
+    <div class="panel-header">
+      <h3>Notifications</h3>
+      <div class="header-actions">
+        {#if $unreadCount > 0}
+          <button class="mark-read-btn" on:click={markAllRead}>Mark all read</button>
+        {/if}
+        <button class="close-btn" on:click={closePanel}>×</button>
+      </div>
     </div>
-  </div>
+  {:else}
+    <div class="panel-header-inline">
+      {#if $unreadCount > 0}
+        <button class="mark-read-btn-inline" on:click={markAllRead}>Mark all read</button>
+      {/if}
+    </div>
+  {/if}
 
-  <div class="notification-list">
+  <div class="notification-list" class:inline-list={inline}>
     {#if !$isAuthenticated}
       <div class="empty-state">
         <p>Sign in to receive notifications</p>
@@ -129,17 +139,24 @@
   </div>
 </div>
 
-<!-- Click outside to close -->
-<div class="dropdown-backdrop" on:click={closePanel} on:keydown={(e) => e.key === 'Escape' && closePanel()}></div>
+{#if !inline}
+  <!-- Click outside to close -->
+  <div class="dropdown-backdrop" role="button" tabindex="0" on:click={closePanel} on:keydown={(e) => (e.key === 'Escape' || e.key === 'Enter') && closePanel()} aria-label="Close notifications"></div>
+{/if}
 
 <style>
   .dropdown-backdrop {
     position: fixed;
     inset: 0;
     z-index: 99;
+    cursor: pointer;
   }
 
-  .notification-dropdown {
+  .dropdown-backdrop:focus {
+    outline: none;
+  }
+
+  .notification-panel {
     position: absolute;
     top: 100%;
     right: 0;
@@ -155,6 +172,41 @@
     overflow: hidden;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
     z-index: 100;
+  }
+
+  .notification-panel.inline {
+    position: static;
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    margin-top: 0;
+    max-height: none;
+  }
+
+  .panel-header-inline {
+    display: flex;
+    justify-content: flex-end;
+    padding: 8px 0;
+    margin-bottom: 8px;
+  }
+
+  .mark-read-btn-inline {
+    background: none;
+    border: none;
+    color: var(--accent-color);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .mark-read-btn-inline:hover {
+    text-decoration: underline;
+  }
+
+  .notification-list.inline-list {
+    max-height: 400px;
   }
 
   .panel-header {
@@ -297,12 +349,6 @@
     color: var(--text-secondary);
   }
 
-  .empty-icon {
-    font-size: 32px;
-    display: block;
-    margin-bottom: 12px;
-    opacity: 0.5;
-  }
 
   .empty-state p {
     font-size: 14px;
@@ -320,7 +366,7 @@
      RESPONSIVE STYLES
      ===================== */
   @media (max-width: 768px) {
-    .notification-dropdown {
+    .notification-panel:not(.inline) {
       right: -10px;
       width: calc(100vw - 20px);
       max-width: 100%;
@@ -359,7 +405,7 @@
   }
 
   @media (max-width: 480px) {
-    .notification-dropdown {
+    .notification-panel:not(.inline) {
       position: fixed;
       top: 55px;
       right: 0;

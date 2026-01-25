@@ -1,10 +1,11 @@
 <script>
   import { supabase } from '$lib/supabase';
   import { getAnonHash } from '$lib/anon';
+  import { sanitizeText } from '$lib/sanitize';
   import { onDestroy } from 'svelte';
 
-  // Props
-  export let filter = 'all'; // 'all', 'unread'
+  // Props - filter is kept for potential future use but currently unused
+  export const filter = 'all'; // 'all', 'unread'
 
   // State - using local state instead of global stores to avoid conflict with ChatView
   let conversations = [];
@@ -118,10 +119,13 @@
   const sendMessage = async () => {
     if (!messageText.trim() || !currentConversation) return;
     
+    const sanitizedContent = sanitizeText(messageText.trim());
+    if (sanitizedContent.length === 0) return;
+    
     const { data, error } = await supabase.from('messages').insert({
       conversation_id: currentConversation.id,
       sender_hash: getAnonHash(),
-      content: messageText
+      content: sanitizedContent
     }).select().single();
     
     // Add message to local state immediately for responsiveness
@@ -137,7 +141,7 @@
       .from('conversations')
       .update({ 
         updated_at: new Date().toISOString(),
-        last_message: messageText.slice(0, 100)
+        last_message: sanitizedContent.slice(0, 100)
       })
       .eq('id', currentConversation.id);
     
@@ -222,17 +226,15 @@
 {#if currentConversation}
   {@const otherHash = getOtherParticipant(currentConversation)}
   {@const displayName = getDisplayName(otherHash)}
-  {@const avatarLetter = usernames[otherHash] ? usernames[otherHash].charAt(0).toUpperCase() : otherHash.charAt(0).toUpperCase()}
   <!-- Active Chat View -->
   <div class="chat-view">
     <div class="chat-header">
-      <button class="back-to-list-btn" on:click={closeChat}>
+      <button class="back-to-list-btn" on:click={closeChat} aria-label="Back to conversations list">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="15,18 9,12 15,6"></polyline>
         </svg>
       </button>
       <div class="chat-user">
-        <div class="chat-avatar">{avatarLetter}</div>
         <span class="chat-name">{displayName}</span>
       </div>
     </div>
@@ -246,7 +248,7 @@
         {#each chatMessages as msg}
           <div class="chat-msg" class:own={msg.sender_hash === getAnonHash()}>
             <div class="msg-bubble">
-              <p>{msg.content}</p>
+              <p>{sanitizeText(msg.content)}</p>
               <span class="msg-time">{formatMsgTime(msg.created_at)}</span>
             </div>
           </div>
@@ -266,7 +268,7 @@
         placeholder="Type a message..."
         on:keydown={(e) => e.key === 'Enter' && sendMessage()}
       />
-      <button on:click={sendMessage} disabled={!messageText.trim()}>
+      <button on:click={sendMessage} disabled={!messageText.trim()} aria-label="Send message">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="22" y1="2" x2="11" y2="13"></line>
           <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
@@ -290,13 +292,11 @@
       {#each conversations as conv}
         {@const otherHash = getOtherParticipant(conv)}
         {@const displayName = getDisplayName(otherHash)}
-        {@const avatarLetter = usernames[otherHash] ? usernames[otherHash].charAt(0).toUpperCase() : otherHash.charAt(0).toUpperCase()}
-        <div class="conv-row" on:click={() => openConversation(conv)}>
-          <div class="conv-avatar">{avatarLetter}</div>
+        <div class="conv-row" role="button" tabindex="0" on:click={() => openConversation(conv)} on:keydown={(e) => e.key === 'Enter' && openConversation(conv)}>
           <span class="conv-name">{displayName}</span>
           <span class="conv-preview">{conv.last_message || 'No messages yet'}</span>
           <span class="conv-time">{formatConvTime(conv.updated_at)}</span>
-          <button class="delete-conv-btn" on:click={(e) => deleteConversation(conv.id, e)} title="Delete">
+          <button class="delete-conv-btn" on:click={(e) => deleteConversation(conv.id, e)} title="Delete" aria-label="Delete conversation">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="3,6 5,6 21,6"></polyline>
               <path d="M19,6v14a2,2,0,0,1-2,2H7a2,2,0,0,1-2-2V6m3,0V4a2,2,0,0,1,2-2h4a2,2,0,0,1,2,2V6"></path>
@@ -347,25 +347,17 @@
     border-bottom: 1px solid var(--border-color);
     cursor: pointer;
     transition: background 0.2s;
+    outline: none;
+  }
+
+  .conv-row:focus {
+    background: var(--bg-hover);
   }
 
   .conv-row:hover {
     background: var(--bg-hover);
   }
 
-  .conv-avatar {
-    width: 36px;
-    height: 36px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 14px;
-    color: var(--btn-text, #000);
-    flex-shrink: 0;
-  }
 
   .conv-name {
     font-weight: 600;
@@ -451,18 +443,6 @@
     gap: 12px;
   }
 
-  .chat-avatar {
-    width: 40px;
-    height: 40px;
-    background: var(--btn-bg, #fff);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 16px;
-    color: var(--btn-text, #000);
-  }
 
   .chat-name {
     font-weight: 600;
@@ -588,11 +568,6 @@
       gap: 10px;
     }
 
-    .conv-avatar {
-      width: 32px;
-      height: 32px;
-      font-size: 12px;
-    }
 
     .conv-name {
       font-size: 13px;
@@ -614,11 +589,6 @@
       padding: 12px 16px;
     }
 
-    .chat-avatar {
-      width: 36px;
-      height: 36px;
-      font-size: 14px;
-    }
 
     .chat-name {
       font-size: 14px;
@@ -655,12 +625,6 @@
     .conv-row {
       padding: 10px 12px;
       gap: 8px;
-    }
-
-    .conv-avatar {
-      width: 28px;
-      height: 28px;
-      font-size: 11px;
     }
 
     .conv-name {

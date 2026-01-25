@@ -4,7 +4,7 @@
 
 <div class="boards-page">
   <div class="page-header">
-    <h1>Communities</h1>
+    <h1>Boards</h1>
     <p>Find your tribe</p>
   </div>
   <BoardList />
@@ -13,11 +13,13 @@
 <style>
   .boards-page {
     min-height: 100%;
+    background: var(--bg-primary);
   }
 
   .page-header {
     padding: 20px;
     border-bottom: 1px solid var(--border-color);
+    background: var(--bg-primary);
   }
 
   .page-header h1 {
