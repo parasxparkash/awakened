@@ -26,15 +26,21 @@ export default defineConfig(({ mode }) => {
 			rollupOptions: {
 				output: {
 					// Manual chunk splitting for better caching
-					manualChunks: {
-						// Vendor chunks
-						'supabase': ['@supabase/supabase-js'],
+					manualChunks(id) {
+						// Handle vendor chunks (excluding supabase which may be externalized)
+						if (id.includes('node_modules') && !id.includes('@supabase/supabase-js')) {
+							return 'vendor';
+						}
 						// Component chunks (large components)
-						'components': [
-							'./src/components/PostList.svelte',
-							'./src/components/PostComposer.svelte',
-							'./src/components/ThreadList.svelte'
-						]
+						if (id.includes('/src/components/PostList.svelte')) {
+							return 'components';
+						}
+						if (id.includes('/src/components/PostComposer.svelte')) {
+							return 'components';
+						}
+						if (id.includes('/src/components/ThreadList.svelte')) {
+							return 'components';
+						}
 					}
 				}
 			}
